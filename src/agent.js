@@ -93,10 +93,26 @@ export class Agent {
     };
     const diaryProtocol = /日记/.test(msg.text || '')
       ? '\n本轮提到日记：如果对方要你写、补发或给他看日记，直接在 reply 写实际日记正文，不只说马上写、稍后补或已经发。按已有经历写，缺少哪天的记录就坦白说明，不编造经历或宣称已保存。日记用文字，voice 留空。对方仅聊日记话题时正常聊天。' : '';
-    const protocol=diaryProtocol+qqTurnProtocol+mediaProtocol+illustrationProtocol+groupProtocol+singingProtocol+(msg.kind==='group'?'\n群聊必须额外返回engage布尔值，表示是否决定参与本轮当前消息。程序标为self是明确叫本账号；open只是公共聊天，不默认对你说。open只有确实适合接话才engage=true，不确定/别人互聊/单独表情闲聊可engage=false且reply留空。不能依据其他大肥鱼的身份、截图台词或旧话冒认自己。':'');
+    const followThrough = '\n要讲故事、解释、写日记或说给对方听时，当轮给出实际正文，不以“这就说”“马上写”作为整条回复后等下一条用户消息。选择语音时将实际要说的正文写入 voice。';
+    const protocol=followThrough+diaryProtocol+qqTurnProtocol+mediaProtocol+illustrationProtocol+groupProtocol+singingProtocol+(msg.kind==='group'?'\n群聊必须额外返回engage布尔值，表示是否决定参与本轮当前消息。程序标为self是明确叫本账号；open只是公共聊天，不默认对你说。open只有确实适合接话才engage=true，不确定/别人互聊/单独表情闲聊可engage=false且reply留空。不能依据其他大肥鱼的身份、截图台词或旧话冒认自己。':'');
     const options = { kind: 'qq', maxTokens: Math.max(520, groupTargets.length * 55 + 180) };
     let result=await this.taskJSON(protocol,build(),options);
     if(typeof result.recall==='string'&&result.recall.trim())result=await this.taskJSON(protocol,build(result.recall.slice(0,80),true)+'\n已补查同一会话原文；仍无证据就说明不确定，不再请求补查。',options);
+    const voiceEnabled = !!this.config.mediaModels?.speech && policy.voiceEnabled !== false &&
+      this.tools.components?.allowed('qq_send_voice') !== false && !msg.unreadReview && energyMode !== 'fog';
+    const voiceRequest = /语音|说给我听|说给你听/.test(msg.text || '');
+    const voicePromise = value => typeof value?.reply === 'string' && value.reply.length < 100 &&
+      /(?:这就|马上|稍后|等下|来啦|来了).{0,20}(?:说给你听|发语音|给你发|语音)|(?:说给你听|发语音).{0,10}(?:马上|稍后)/.test(value.reply) &&
+      !(typeof value.voice === 'string' && value.voice.trim()) && !value.generate && !(value.capabilities?.length);
+    if (voiceEnabled && voiceRequest && voicePromise(result)) {
+      const original = result;
+      try {
+        result = await this.taskJSON(protocol, build() + '\n上次草稿只有“马上说给你听”，缺少实际要说的话。请现在给出 voice 正文，reply 留空；如果无法提供则如实说明原因，不再作等待承诺。', options);
+      } catch {
+        result = { ...original, reply: '这次语音还没准备好。', voice: '' };
+      }
+      if (voicePromise(result)) result = { ...result, reply: '这次语音还没准备好。', voice: '' };
+    }
     for(const key of ['reply','image','voice'])if(result[key]!==undefined&&typeof result[key]!=='string')throw Error('聊天返回字段 '+key+' 必须是文本，本轮原话已保存');
     return result;
   }

@@ -282,9 +282,14 @@ test('group and private voice modes apply independently to QQ chat', async t => 
   agent.taskJSON = async () => ({ engage: true, voice: '[singing softly] ' + lyric, sing: true });
   await handleQQMessage({ ...message, id: '57' }, 'already-singing', env);
   assert.equal(speech.at(-1), '[singing softly] ' + lyric);
-  agent.taskJSON = async () => ({ engage: true, voice: '我会唱歌。' });
+  agent.taskJSON = async () => ({ engage: true, voice: '我会唱歌。', reply: '这就说给你听' });
   await handleQQMessage({ ...message, id: '58' }, 'spoken', env);
   assert.equal(speech.at(-1), '我会唱歌。');
+  let requests = 0;
+  agent.taskJSON = async () => ++requests === 1 ? { reply: '来啦，这就说给你听' } : { voice: '今天想和你聊聊新鲜事。' };
+  await handleQQMessage({ ...message, id: 'repair', text: '怎么不发语音了呀' }, 'voice-follow-through', env);
+  assert.equal(requests, 2);
+  assert.equal(speech.at(-1), '今天想和你聊聊新鲜事。');
 
   agent.taskJSON = async () => ({ engage: true, replies: [{ ref: '1', voice: lyric, sing: true }, { ref: '2', reply: '在听呢。' }] });
   const batch = mergeMessages([
@@ -292,8 +297,8 @@ test('group and private voice modes apply independently to QQ chat', async t => 
     { ...message, id: '60', sender: '45678', text: '你在听嘛？' },
   ]);
   await handleQQMessage(batch, 'group-singing', env);
-  assert.deepEqual(sent[9].message.map(segment => segment.type), ['reply', 'record']);
-  assert.equal(sent[9].message[0].data.id, '59');
-  assert.equal(sent[10].text, '在听呢。');
+  assert.deepEqual(sent[10].message.map(segment => segment.type), ['reply', 'record']);
+  assert.equal(sent[10].message[0].data.id, '59');
+  assert.equal(sent[11].text, '在听呢。');
   assert.equal(speech.at(-1), '[sings] ' + lyric);
 });
