@@ -107,3 +107,65 @@ test('睡眠未读保留逐条@、引用和群名片，不把整批的@自己复
   rememberSleepUnread(f.store,batch);const [other,mine]=f.store.data.sleepUnread;
   assert.equal(other.mentioned,false);assert.equal(sourceAddress(other),'other');assert.equal(mine.mentioned,true);assert.equal(mine.groupCard,'泡泡');assert.equal(sourceAddress(mine),'self');
 });
+
+test('明确跨群语音补齐群号与正文后发原生 record，失败不降级成群文字', async t => {
+  const f = fixture(t);
+  const records = [];
+  const groupList = f.qq.call;
+  f.qq.call = async (action, args) => {
+    if (action === 'get_group_list') return groupList(action);
+    assert.equal(action, 'send_group_msg');
+    records.push(args);
+    return { message_id: 100 + records.length };
+  };
+  f.agent.planQQTurn = () => assert.fail('明确的跨群语音应使用专门入口');
+  f.agent.taskJSON = async (prompt, input) => {
+    assert.match(prompt, /合成为语音/);
+    return { text: input.request.includes('晚安') ? '晚安' : '' };
+  };
+  f.tools.synthesizeSpeech = async text => {
+    assert.equal(text, '晚安');
+    return Buffer.from('mock audio');
+  };
+  const say = (id, text) => handleQQMessage({ ...f.msg, id, text }, id, f.env);
+  const receipt = () => f.store.data.crossSendReceipts[f.msg.session];
+  await say('voice-target', '去别的群发条语音');
+  assert.equal(receipt().state, 'needs_target');
+  assert.equal(receipt().voice, true);
+  await say('voice-content', '743265198 这个群');
+  assert.equal(receipt().state, 'needs_content');
+  assert.equal(receipt().voice, true);
+  await say('voice-send', '就说：晚安');
+  assert.equal(receipt().state, 'confirmed');
+  assert.equal(records[0].group_id, 743265198);
+  assert.deepEqual(records[0].message.map(x => x.type), ['record']);
+  assert.match(f.sent.at(-1).text, /语音发到群里啦/);
+  await say('voice-status', '发了吗？');
+  assert.match(f.sent.at(-1).text, /语音已经发到/);
+
+  f.tools.synthesizeSpeech = async () => { throw Error('tts unavailable'); };
+  f.agent.taskJSON = async () => ({ text: '大家早' });
+  await say('voice-failure', '去743265198用语音说大家早');
+  assert.equal(receipt().state, 'uncertain');
+  assert.match(f.sent.at(-1).text, /语音没有确认发送成功/);
+  assert.equal(records.length, 1);
+  assert.equal(f.sent.some(message => message.kind === 'group'), false);
+
+  f.config.qq.voiceEnabled = false;
+  await say('voice-disabled', '发一条语音到另一个群：早啊');
+  assert.equal(receipt().state, 'voice_disabled');
+  assert.match(f.sent.at(-1).text, /语音没开启/);
+  assert.equal(records.length, 1);
+  assert.equal(f.sent.some(message => message.kind === 'group'), false);
+});
+
+test('仅在指令要求语音时使用原生语音，普通私聊和引用正文不误判', t => {
+  const f = fixture(t);
+  const intent = text => crossSendIntent({ ...f.msg, text }, f.store);
+  for (const text of ['给我发条语音', '我去群里发条语音', '别去群里发条语音', '去群里转发语音']) {
+    assert.equal(intent(text), null, text);
+  }
+  assert.equal(intent('去743265198发说「请发一条语音」').voice, false);
+  assert.equal(intent('去743265198发消息：请发一条语音').voice, false);
+  assert.equal(intent('大肥鱼，去朋友小屋发条语音说「晚安」').voice, true);
+});
