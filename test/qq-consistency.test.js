@@ -64,6 +64,17 @@ test('明确跨群请求无需模型自愿选工具，取得真实消息ID后才
   await handleQQMessage(f.msg,'cross',f.env);assert.equal(drafts,1);assert.deepEqual(f.sent[0],{kind:'group',target:'743265198',text:'测试照顾者是我爸呀'});assert.match(f.sent[1].text,/发到群里啦/);assert.equal(f.store.data.crossSendReceipts[f.msg.session].state,'confirmed');
   await handleQQMessage({...f.msg,id:'status',text:'发了吗？'},'status',f.env);assert.equal(drafts,1);assert.equal(f.sent.filter(s=>s.kind==='group').length,1);assert.match(f.sent.at(-1).text,/已经发到/);
   assert.equal(crossSendPromise('爸～那我这就去743265198群里说一声'),true);
+  const listGroups=f.qq.call;
+  f.qq.call=async(action,...args)=>action==='get_group_list'
+    ? [...await listGroups(action,...args),{group_id:123456789,group_name:'另一个群'}]
+    : listGroups(action,...args);
+  f.agent.taskJSON=async(_prompt,data)=>{assert.equal(data.target.id,'743265198');return{text:'号码 123456789 你惊讶啥呀'};};
+  await handleQQMessage({...f.msg,id:'numeric',text:'去743265198发说"号码 123456789 你惊讶啥呀"'},'numeric',f.env);
+  assert.deepEqual(f.sent.filter(row=>row.kind==='group').at(-1),{kind:'group',target:'743265198',text:'号码 123456789 你惊讶啥呀'});
+  f.config.qq.groupBlocklist=['743265198'];
+  await handleQQMessage({...f.msg,id:'numeric-blocked',text:'去743265198发说"号码 123456789 你好呀"'},'numeric-blocked',f.env);
+  assert.equal(f.sent.filter(row=>row.kind==='group').length,2);
+  assert.equal(f.store.data.crossSendReceipts[f.msg.session].state,'needs_target');
 });
 test('目标不明先问群号，后续纯群号可接续；黑名单与群开关仍拦截',async t=>{
   const f=fixture(t);let drafts=0;f.agent.taskJSON=async()=>{drafts++;return{text:'晚安'};};
@@ -81,7 +92,7 @@ test('缺少回执、超时和同内容去重均不能伪报新发送成功；�
 });
 test('询问为什么群里说错、回忆之前发言、用户陈述或撤销都不是新的发送授权',t=>{
   const f=fixture(t);
-  for(const text of ['为什么你在群里说没有主人','我已经在群里说了','你昨天在群里说了什么','他说去群里说一句','不要去群里发','你会不会给群发消息','给朋友小屋群发这张图片'])assert.equal(crossSendIntent({...f.msg,text},f.store),null,text);
+  for(const text of ['为什么你在群里说没有主人','我已经在群里说了','你昨天在群里说了什么','他说去群里说一句','不要去群里发','你会不会给群发消息','给朋友小屋群发这张图片','不要去743265198发说你好','昨天去743265198发了什么'])assert.equal(crossSendIntent({...f.msg,text},f.store),null,text);
   for(const text of ['你现在去群里说晚安','那你在群里说','请你帮我给朋友小屋群发个消息'])assert.equal(crossSendIntent({...f.msg,text},f.store)?.mode,'send',text);
 });
 test('补充正文可接续已确认的群目标；同内容再次请求不重复发送也不假称新成功',async t=>{

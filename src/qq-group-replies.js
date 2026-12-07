@@ -25,13 +25,16 @@ export function groupReplyTargets(msg) {
   return bySender.size > 1 ? [...bySender.values()] : [];
 }
 
-function collectReplies(proposed, targets, result) {
+function collectReplies(proposed, targets, result, maySing) {
   if (!Array.isArray(proposed)) return;
   const allowed = new Set(targets.map(item => item.ref));
   for (const item of proposed) {
     const ref = String(item?.ref);
-    if (!allowed.has(ref) || result.has(ref) || typeof item?.reply !== 'string' || !item.reply.trim()) continue;
-    result.set(ref, { text: item.reply.trim(), illustration: item.illustration });
+    if (!allowed.has(ref) || result.has(ref)) continue;
+    const hasVoice = typeof item.voice === 'string' && !!item.voice.trim();
+    const sing = maySing && item?.sing === true && hasVoice;
+    if (hasVoice) result.set(ref, { text: item.voice.trim(), sing, voice: true, skipIllustration: true });
+    else if (typeof item?.reply === 'string' && item.reply.trim()) result.set(ref, { text: item.reply.trim(), illustration: item.illustration });
   }
 }
 
@@ -45,7 +48,8 @@ export async function replyToGroupBatch(targets, result, msg, {
     if (text) replies.set(item.ref, { text, skipIllustration: true });
   }
   const relevant = targets.filter(item => item.required || result.engage === true);
-  collectReplies(result.replies, relevant, replies);
+  const maySing = energyMode !== 'fog' && tools.singingAllowed?.();
+  collectReplies(result.replies, relevant, replies, maySing);
   const missing = relevant.filter(item => item.required && !replies.has(item.ref));
   if (missing.length) {
     validate();
@@ -55,7 +59,7 @@ export async function replyToGroupBatch(targets, result, msg, {
         { questions: missing.map(item => ({ ref: item.ref, text: item.questions.join('\n').slice(0, 1600) })) },
         { kind: 'qq', maxTokens: Math.max(180, missing.length * 55 + 100) },
       );
-      collectReplies(supplement.replies, missing, replies);
+      collectReplies(supplement.replies, missing, replies, maySing);
     } catch (error) {
       log('QQ 群聊补答生成未完成：' + error.message);
     }
@@ -81,7 +85,9 @@ export async function replyToGroupBatch(targets, result, msg, {
         ...msg, ...source, sources: [source], key: `qq-reply:${msg.session}:${source.id || item.ref}`, memoryEpoch: epoch,
       });
       try {
-        const receipt = await tools.call('qq_reply_current', { text: reply.text, quote, mentionSender: !quote });
+        const receipt = reply.voice
+          ? await tools.call('qq_send_voice', { kind: msg.kind, target: String(msg.target), text: reply.text, quote, sing: reply.sing === true })
+          : await tools.call('qq_reply_current', { text: reply.text, quote, mentionSender: !quote });
         if (!confirmedMessage(receipt)) continue;
         sent++;
         if (!illustration && tools.config.mediaModels?.image && energyMode !== 'fog' &&

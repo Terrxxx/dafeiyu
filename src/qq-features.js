@@ -31,7 +31,7 @@ export const qqFeatureSchemas = [
   schema('qq_read_image', '按6位图片ID读取缓存描述，最多100字符，不重新识图', { imageId: str('当前会话可用的图片ID') }, ['imageId']),
   schema('qq_save_sticker', '自主把已看懂且适合复用的表情图存入QQ收藏；不要把私人照片或聊天截图作为通用表情', { imageId: str('可用图片ID') }, ['imageId']),
   schema('qq_send_image', '发送已识别的可用图片，仅返回图片ID；需要文字回应时仍可追加文字', { ...target, imageId: str('可用图片ID'), quote: { type: 'boolean' } }, ['kind', 'target', 'imageId']),
-  schema('qq_send_voice', '把短句合成为 QQ 原生语音并发送，当前会话发后不再追加文字', { ...target, text: str('1至200字'), quote: { type: 'boolean' }, expectReply: { type: 'boolean', description: '主动向好友提问希望回应时为true' } }, ['kind', 'target', 'text']),
+  schema('qq_send_voice', '把短句合成为 QQ 原生语音并发送，当前会话发后不再追加文字', { ...target, text: str('1至200字'), sing: { type: 'boolean', description: '只有要唱歌词时才填 true，程序会为支持的语音模型加唱歌标签' }, quote: { type: 'boolean' }, expectReply: { type: 'boolean', description: '主动向好友提问希望回应时为true' } }, ['kind', 'target', 'text']),
   schema('qq_generate_media', '用已配置的模型生成图片、短音乐或音效并发到当前管理员私聊。音频以 QQ 语音送达，发送以回执为准', {
     mediaKind: { type: 'string', enum: ['image', 'music', 'effect'] },
     prompt: str('生成描述，1至1000字'), quote: { type: 'boolean' },
@@ -110,10 +110,18 @@ async function requestGeneratedMedia(tools, kind, text, args, illustration = fal
   }
 }
 
+export function supportsSinging(profile) {
+  return ['elevenlabs', 'custom', 'openai'].includes(profile?.protocol) &&
+    ['eleven_v4', 'eleven_v4_turbo', 'eleven_v3'].includes(profile.model);
+}
+
 export async function sendQQVoice(tools, args, isCurrent) {
   let generated;
   if (tools.config.mediaModels?.speech) {
-    generated = await requestGeneratedMedia(tools, 'speech', args.text, args);
+    const addTag = args.sing === true && supportsSinging(tools.config.mediaModels.speech) &&
+      !/^\[\s*sing(?:s|ing)?\b[^\]]*\]/i.test(args.text);
+    const text = addTag ? '[sings] ' + args.text : args.text;
+    generated = await requestGeneratedMedia(tools, 'speech', text, args);
   } else {
     const started = Date.now();
     const voice = tools.config.social?.voiceName;
@@ -243,6 +251,13 @@ export function rememberPosts(tools, result) {
     return { ...visible, postRef,images:(images||[]).map((_,index)=>({index:index+1})),imageEvidence:'图片尚未识别，需要qzone_inspect_image，不猜画面' };
   }) };
 }
+export function incomingImageEcho(current, id, shortId) {
+  if (!current || !(current.incomingImageIds || []).some(value => value === id || value === shortId)) return false;
+  const text = (current.sources || [current]).map(source => String(source.text || '')).join('\n');
+  const request = /(?:把|将)?(?:这|刚才那|刚刚那|刚发的那|刚才发的那|我发的那)(?:张|个)?(?:图|图片|表情包|表情)?.{0,10}(?:回发|发回|发给我|回传|原图发|再发一遍)|(?:回发|发回|回传).{0,10}(?:这|原图|刚才|我)/;
+  return !request.test(text) || /(?:别|不要|不用).{0,6}(?:回发|发回|回传|复制|复读)/.test(text);
+}
+
 export async function executeQQFeature(tools, name, args) {
   if (name === 'qq_generate_media') return generateForCurrent(tools, args);
   if (name === 'qq_search_user_memory') {
@@ -383,6 +398,10 @@ export async function executeQQFeature(tools, name, args) {
     let data; let summary; let sentImageId;
     if (name === 'qq_send_image') {
       const item = tools.media.get(args.imageId, tools.scope);
+      if (isCurrent && incomingImageEcho(tools.current, item.id, item.shortId)) {
+        tools.mediaLog?.('QQ 图片未回发：本轮收到的图片用于理解对方表达，未要求回传原图');
+        return { skipped: true, reason: '本轮收到的原图不自动回发，请回应对方表达的意思' };
+      }
       if (!isCurrent && !item.savedSticker && !item.publicAsset) throw new Error('未收藏图片只可回发原会话，不能转发私密素材');
       data = { type: 'image', data: { file: 'base64://' + tools.media.bytes(item).toString('base64') } };
       sentImageId=item.id;summary = `[图片 ${item.id}]`;

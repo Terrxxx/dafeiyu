@@ -11,10 +11,12 @@ export function crossSendIntent(msg,store){
   const pending=['needs_target','needs_content'].includes(previous?.state)&&Date.now()-previous.time<15*60000;
   const followup=pending&&(/^[\s\d，,。!！这是个群群号\p{L}_-]{1,80}$/u.test(text)||previous.state==='needs_content'&&/^(?:就说|说[:：]|发[:：]|正文[:：]?|发这句|[“「『"])/.test(text));
   const command=/(?:^|[\n，。])\s*(?:那|好|现在|赶紧|快|你|请|麻烦你|帮我|替我|帮忙|能不能|可以|能否){0,5}(?:(?:去|到|在|给|向).{0,50}群.{0,20}(?:发|说|讲|通知|告诉)|(?:发|说|讲).{0,20}(?:群里|群聊|群内)|(?:通知|告诉).{0,25}群)/s.test(text);
-  if(!command&&!followup)return null;
+  const numericTarget = text.match(/(?:^|[\n，。])\s*(?:那|好|现在|赶紧|快|你|请|麻烦你|帮我|替我|帮忙|能不能|可以|能否){0,5}\s*(?:去|到|在|给|向)\s*(?:QQ群|群号)?\s*([1-9]\d{4,14})(?!\d)\s*(?:群(?:里|内)?)?\s*(?:发|说|讲|通知|告诉)/u)?.[1];
+  if(!command&&!numericTarget&&!followup)return null;
   if(/你(?:会不会|能不能).{0,15}(?:发(?:送)?消息|群发)/.test(text)&&!/帮我|替我|[:：“「『]/.test(text))return null;
-  const useFollowup=followup&&!command;
-  return{mode:'send',request:useFollowup?previous.request+'\n'+(previous.state==='needs_content'?'正文补充：':'目标补充：')+text:text,...(useFollowup&&previous.target?{target:previous.target}:{})};
+  const useFollowup=followup&&!command&&!numericTarget;
+  const target=numericTarget||(useFollowup?previous.target:undefined);
+  return{mode:'send',request:useFollowup?previous.request+'\n'+(previous.state==='needs_content'?'正文补充：':'目标补充：')+text:text,...(target?{target}:{})};
 }
 export const crossSendPromise=text=>/(?:已经|刚刚|已|这就|马上|现在|立刻|稍后).{0,25}(?:发|说|传|通知).{0,15}群|(?:已经|刚刚|这就|马上|现在|立刻|稍后).{0,35}群.{0,15}(?:发|说|传|通知)|(?:群里|群内|群聊).{0,15}(?:发了|说了|发好|收到)/.test(text);
 function targetGroup(groups,request){
@@ -42,7 +44,7 @@ export async function handleCrossSend(intent,msg,{agent,tools,store,log,validate
   }catch(error){log('跨群发送：目标列表读取失败 · '+error.message);return'群列表暂时没读到，还没发送。';}
   validate();
   if(!groups.length)return'当前没有允许发言的群，还没发送；请检查群聊开关和黑白名单。';
-  const target=targetGroup(groups,intent.request);
+  const target=intent.target?groups.find(group=>group.id===intent.target):targetGroup(groups,intent.request);
   if(!target){receipts[msg.session]={state:'needs_target',time:Date.now(),request:intent.request.slice(0,1500)};store.save();return /\d{5,12}/.test(intent.request)?'这个群目标还不能确认：可能群号不对、未入群或受黑白名单限制。我还没发送，请确认一个可发言的群。':'要发到哪个群呀？请给准确群名或群号，我还没发送。';}
   const history=(store.data.histories[msg.session]||[]).filter(r=>r.id!==msg.historyEntryId&&Date.now()-Date.parse(r.time)<15*60000).slice(-8).map(r=>({role:r.role,content:r.content.slice(0,500)}));
   const draft=await agent.taskJSON('根据当前发送者明确要求及本私聊中已确认要公开的内容，拟一条发往已核验QQ群的消息。只返回{"text":"拟发正文"}。只能使用本人授权公开的内容；不披露其他私聊，不把口头承诺当作已经发送。目标已由程序确定，不另选群、不编群号、不自行@任何人。用户已给正文则保持原意，缺少要说的具体内容就text留空。',{request:intent.request,target,speaker:msg.qqNickname||msg.name,history},{kind:'qq',maxTokens:400});

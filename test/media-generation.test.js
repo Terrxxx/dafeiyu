@@ -236,29 +236,64 @@ test('group and private voice modes apply independently to QQ chat', async t => 
   await handleQQMessage(message, 'default', env);
   assert.equal(sent[0].text, '今天好开心。');
   config.qq.groupVoiceOnly = true;
+  agent.taskJSON = async () => ({ engage: true, quote: true, voice: '今天好开心。' });
   await handleQQMessage({ ...message, id: '52' }, 'voice', env);
   assert.equal(sent[1].action, 'send_group_msg');
   assert.equal(sent[1].group_id, 12345);
   assert.deepEqual(sent[1].message.map(segment => segment.type), ['reply', 'record']);
   assert.equal(sent[1].message[0].data.id, '52');
+  agent.taskJSON = async () => ({ engage: true, quote: true, reply: '今天好开心。' });
   await handleQQMessage({ ...message, id: '53', kind: 'private', target: message.sender, session: 'qq:user:23456' }, 'private', env);
   assert.equal(sent[2].kind, 'private');
   assert.equal(sent[2].text, '今天好开心。');
   tools.begin('autonomous-social');
   tools.targets.add('group:12345');
   await tools.call('qq_send_message', { kind: 'group', target: '12345', text: '大家早上好！' });
-  assert.deepEqual(sent[3].message.map(segment => segment.type), ['record']);
-  assert.deepEqual(speech, ['今天好开心。', '大家早上好！']);
+  assert.equal(sent[3].text, '大家早上好！');
+  assert.deepEqual(speech, ['今天好开心。']);
   assert.equal(store.data.histories['qq:group:12345'].at(-1).content, '大家早上好！');
   config.qq.groupVoiceOnly = false;
   config.qq.privateVoiceOnly = true;
+  agent.taskJSON = async () => ({ engage: true, quote: true, voice: '今天好开心。' });
   await handleQQMessage({ ...message, id: '54', kind: 'private', target: message.sender, session: 'qq:user:23456' }, 'private-voice', env);
   assert.equal(sent[4].action, 'send_private_msg');
   assert.equal(sent[4].user_id, 23456);
   assert.deepEqual(sent[4].message.map(segment => segment.type), ['reply', 'record']);
   assert.equal(speech.at(-1), '今天好开心。');
-  assert.equal(store.data.histories['qq:user:23456'].at(-1).content, '今天好开心。');
+  assert.equal(store.data.histories['qq:user:23456'].at(-1).content, '[语音] 今天好开心。');
+  agent.taskJSON = async () => ({ engage: true, reply: '今天好开心。' });
   await handleQQMessage({ ...message, id: '55' }, 'group-restored', env);
   assert.equal(sent[5].kind, 'group');
   assert.equal(sent[5].text, '今天好开心。');
+
+  config.mediaModels.speech = { ...profiles.speech, protocol: 'elevenlabs', model: 'eleven_v4_turbo' };
+  tools.mediaRequest = async (_url, options) => {
+    speech.push(JSON.parse(options.body).text);
+    return new Response(wave, { headers: { 'Content-Type': 'audio/wav' } });
+  };
+  const lyric = '晒晒太阳，心情亮亮。';
+  agent.taskJSON = async protocol => {
+    assert.match(protocol, /在歌词前加音频标签/);
+    return { engage: true, voice: lyric, sing: true, reply: '唱给你听' };
+  };
+  await handleQQMessage({ ...message, id: '56', text: '你可不可以唱两句呀' }, 'singing', env);
+  assert.equal(speech.at(-1), '[sings] ' + lyric);
+  assert.deepEqual(sent[6].message.map(segment => segment.type), ['record']);
+  agent.taskJSON = async () => ({ engage: true, voice: '[singing softly] ' + lyric, sing: true });
+  await handleQQMessage({ ...message, id: '57' }, 'already-singing', env);
+  assert.equal(speech.at(-1), '[singing softly] ' + lyric);
+  agent.taskJSON = async () => ({ engage: true, voice: '我会唱歌。' });
+  await handleQQMessage({ ...message, id: '58' }, 'spoken', env);
+  assert.equal(speech.at(-1), '我会唱歌。');
+
+  agent.taskJSON = async () => ({ engage: true, replies: [{ ref: '1', voice: lyric, sing: true }, { ref: '2', reply: '在听呢。' }] });
+  const batch = mergeMessages([
+    { ...message, id: '59', text: '你能不能唱首歌？' },
+    { ...message, id: '60', sender: '45678', text: '你在听嘛？' },
+  ]);
+  await handleQQMessage(batch, 'group-singing', env);
+  assert.deepEqual(sent[9].message.map(segment => segment.type), ['reply', 'record']);
+  assert.equal(sent[9].message[0].data.id, '59');
+  assert.equal(sent[10].text, '在听呢。');
+  assert.equal(speech.at(-1), '[sings] ' + lyric);
 });

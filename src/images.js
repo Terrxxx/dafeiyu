@@ -44,7 +44,11 @@ export async function describeMessageImages(msg, qq, agent, log) {
       let reference = '';
       try {
         const asset = agent.tools?.media?.ingest(data, description, msg.session);
-        if (asset) reference = `图片ID=${asset.id}；`;
+        if (asset) {
+          reference = `图片ID=${asset.id}；`;
+          msg.incomingImageIds ||= [];
+          if (!msg.incomingImageIds.includes(asset.id)) msg.incomingImageIds.push(asset.id);
+        }
       } catch (error) { log(`图片素材未缓存：${error.message}`); }
       summaries.push(reference + description);
     } catch (error) {

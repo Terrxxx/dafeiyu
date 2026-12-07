@@ -134,14 +134,15 @@ export async function handlePlannedQQ(msg,key,{agent,store,tools,qq,throttle,log
   if(!reply&&!image&&!voice){messageStage(store,msg,'silent');store.data.actions[key]={state:'silent',time:Date.now()};store.save();log('QQ：保持安静，原话已保存');return;}
   await throttle.wait(msg.session);validate();
   const sources = msg.sources || [msg];
-  if (energyMode !== 'fog' && reply && sources.every(mayIllustrate)) {
+  const singing = !!voice && result.sing === true && !msg.unreadReview && tools.singingAllowed?.();
+  if (!singing && energyMode !== 'fog' && reply && sources.every(mayIllustrate)) {
     const prompt = qqIllustrationPrompt(sources.at(-1).text || '', result.illustration);
     if (prompt && await tryQQIllustration(tools, {
       prompt, text: reply, quote: result.quote === true, mentionSender: result.mention === true, log,
     })) return;
   }
   if(image){try{await tools.call('qq_send_image',{kind:msg.kind,target:String(msg.target),imageId:image,quote:result.quote===true});}catch(error){log('QQ 图片未发送：'+error.message);}}
-  if(voice&&!reply){await tools.call('qq_send_voice',{kind:msg.kind,target:String(msg.target),text:voice,quote:result.quote===true});}
+  if(voice&&(!reply||singing)){await tools.call('qq_send_voice',{kind:msg.kind,target:String(msg.target),text:voice,quote:result.quote===true,sing:!!singing});}
   else if(reply){await tools.call('qq_reply_current',{text:reply,quote:result.quote===true,mentionSender:result.mention===true});}
   log('QQ：本轮表达已处理');
 }

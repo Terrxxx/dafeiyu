@@ -16,7 +16,7 @@ import { LocalWeather } from './weather.js';
 import { MediaLibrary } from './media.js';
 import { Qzone } from './qzone.js';
 import { BrowserSearch } from './browser-search.js';
-import { qqFeatureSchemas, executeQQFeature, sendQQVoice } from './qq-features.js';
+import { qqFeatureSchemas, executeQQFeature, sendQQVoice, supportsSinging, incomingImageEcho } from './qq-features.js';
 import { recordQzoneAction } from './qq-journal.js';
 import { AvatarIdentity } from './avatar-identity.js';
 import { ComponentManager } from './component-client.js';
@@ -74,7 +74,7 @@ export class SocialTools {
       schema('qq_list_targets', '列出允许互动的QQ好友和群，作为分享候选目标'),
       schema('qq_send_message', '向已查询的QQ好友或群发送消息；主动问话可标记expectReply，之后最多自主跟进一次', { kind: { type: 'string', enum: ['private', 'group'] }, target: str('好友QQ或群号'), text: str('消息正文'), expectReply: { type: 'boolean', description: '仅主动向好友提问且希望回应时为true，普通分享不标记' }, atUserIds: { type: 'array', items: str('群成员QQ号'), maxItems: 3 } }, ['kind', 'target', 'text']),
       schema('qq_group_members', '查看已查询群的成员，用于选择真实@对象', { groupId: str('群号') }, ['groupId']),
-      schema('qq_reply_current', '回复当前消息，可引用原消息或@发送者；调用后不再自动发送最终文本', { text: str('回复正文'), mentionSender: { type: 'boolean' }, quote: { type: 'boolean' } }, ['text']),
+      schema('qq_reply_current', '回复当前消息，可引用原消息或@发送者；调用后不再自动发送最终文本', { text: str('回复正文'), voice: { type: 'boolean', description: '自主选用语音表达，仅在对应会话已允许时生效；长文优先文字' }, mentionSender: { type: 'boolean' }, quote: { type: 'boolean' } }, ['text']),
       schema('task_create', '给自己安排一次未来任务，例如稍后找有趣视频分享或跟进话题；到时才执行，程序需要保持运行', { prompt: str('具体任务，包括需要的目标ID；不要转存其他会话隐私'), delayMinutes: { type: 'number', minimum: 1, maximum: 10080 } }, ['prompt', 'delayMinutes']),
       schema('task_list', '查看当前会话内自己安排的任务'),
       schema('task_cancel', '取消当前会话的待办任务', { id: str('任务ID') }, ['id']),
@@ -134,13 +134,19 @@ export class SocialTools {
     if (bili) this.store.reserve('bili-comments', this.config.agent.maxBiliCommentsPerHour);
     this.store.reserve('outgoing', this.config.agent.maxOutgoingPerHour, text === null ? 1 : messageParts(text).length);
   }
+  singingAllowed() {
+    const policy = this.qq.policy?.() || this.config.qq;
+    return policy?.enabled && policy.voiceEnabled !== false && supportsSinging(this.config.mediaModels?.speech) &&
+      this.components.allowed('qq_send_voice');
+  }
   async sendQQChat(kind, target, text, options) {
     const policy = this.qq.policy?.() || this.config.qq;
     const voiceOnly = kind === 'group' ? policy?.groupVoiceOnly : kind === 'private' && policy?.privateVoiceOnly;
-    if (!voiceOnly || policy.voiceEnabled === false ||
+    if (options?.voice !== true || !voiceOnly || policy.voiceEnabled === false ||
         !this.config.mediaModels?.speech || !this.components.allowed('qq_send_voice')) {
       this.outgoing(false, text);
-      return this.qq.send(kind, target, text, options);
+      const { voice, ...sendOptions } = options || {};
+      return this.qq.send(kind, target, text, sendOptions);
     }
     const parts = messageParts(text, 100).flatMap(part => part.length <= 200 ? [part] : part.match(/.{1,100}/gsu));
     this.sleep?.assertAwake();
@@ -353,6 +359,7 @@ export class SocialTools {
       if (this.stickerAttempted) throw new Error('本轮已经尝试发送表情');
       this.stickerAttempted = true;
       const isCurrent = this.current && args.kind === this.current.kind && args.target === this.current.target;
+      if (isCurrent && incomingImageEcho(this.current, sticker.imageId)) return { skipped: true, reason: '本轮收到的原图不自动回发' };
       if (isCurrent) this.currentAttempted = true;
       const key = isCurrent ? `${this.current.key}:sticker` : `qq-sticker:${args.kind}:${args.target}:${args.id}:${Math.floor(Date.now() / 3600000)}`;
       return this.store.once(key, async () => {
@@ -430,6 +437,7 @@ export class SocialTools {
       const msg = this.current;
       return this.store.once(msg.key, async () => {
         const receipt = await this.sendQQChat(msg.kind, msg.target, args.text, {
+          voice: args.voice === true,
           atUserIds: args.mentionSender && msg.kind === 'group' ? [msg.sender] : [],
           ...(args.quote ? { replyTo: msg.id } : {}),
         });
