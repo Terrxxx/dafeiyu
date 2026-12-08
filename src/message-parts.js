@@ -1,6 +1,6 @@
 // Blank lines mark separate chat bubbles; long paragraphs split at sentence boundaries.
 import { chatText } from './reply-summary.js';
-export function messageParts(text, limit = 240) {
+export function messageParts(text, limit = 120) {
   const parts = [];
   for (const paragraph of chatText(text).split(/\n\s*\n/)) {
     let rest = paragraph.trim();
@@ -22,5 +22,19 @@ export function messageParts(text, limit = 240) {
     if (rest) parts.push(rest);
   }
   if (!parts.length) throw new Error('消息不能为空');
-  return parts;
+  // Preserve deliberate breaks, but combine consecutive tiny sentences in a long reply.
+  if (parts.length <= 2) return parts;
+  const compact = [];
+  for (const part of parts) {
+    const previous = compact.at(-1);
+    const combined = previous ? previous + '\n' + part : part;
+    if (previous && Array.from(previous).length < limit / 2 && Array.from(combined).length <= limit) {
+      compact[compact.length - 1] = combined;
+    } else compact.push(part);
+  }
+  return compact;
+}
+
+export function messagePartDelay(text) {
+  return Math.min(3600, 1400 + Array.from(text).length * 18);
 }

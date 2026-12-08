@@ -94,7 +94,9 @@ export async function handlePlannedQQ(msg,key,{agent,store,tools,qq,throttle,log
   if(crossSend){
     messageStage(store,msg,'tools');
     const text=await handleCrossSend(crossSend,msg,{agent,store,tools,log,validate});
-    await throttle.wait(msg.session);validate();await tools.call('qq_reply_current',{text});return;
+    if (text === null) { messageStage(store, msg, 'awaiting_content'); return; }
+    await send(text);
+    return;
   }
   if(publication&&!spaceIntent&&['publish','status','choose-platform'].includes(publication.mode)&&energyMode!=='fog'){
     await handlePublish();

@@ -74,9 +74,30 @@ function referencedGroupImage(text, msg) {
 
 function recentImageIds(store, msg) {
   const latest = (store.data.histories[msg.session] || []).findLast(row =>
-    row.role === 'user' && row.id !== msg.historyEntryId && Date.now() - Date.parse(row.time) < 10 * 60000 &&
-    /图片ID=[a-f0-9]{6}\b/i.test(row.content));
-  return latest ? [...new Set([...latest.content.matchAll(/图片ID=([a-f0-9]{6})\b/gi)].map(match => match[1]))] : [];
+    row.id !== msg.historyEntryId && Date.now() - Date.parse(row.time) < 10 * 60000 &&
+    (row.role === 'user' && /图片ID=[a-f0-9]{6}\b/i.test(row.content) ||
+      row.role === 'assistant' && /^\[图片 [a-f0-9]{6}\]$/i.test(row.content)));
+  return latest ? [...new Set([...latest.content.matchAll(/(?:图片ID=|\[图片 )([a-f0-9]{6})\b/gi)].map(match => match[1]))] : [];
+}
+
+function destinationOnly(text) {
+  const match = /^(?:(?:大肥鱼|鱼鱼|帮我|请|你|那就)[，,：:\s]*)*(?:把它)?(?:发送到|发到|发给|发|送到)\s*(.{1,65}?)[。！!吧呀\s]*$/u.exec(text);
+  if (!match) return null;
+  const label = match[1];
+  return groupNumber(label) || genericGroup.test(groupLabel(label)) || /^[^，。！？：:\n]{1,45}群(?:里面|里|内)?$/.test(label) && !/表情|图片|发到|送到|到.*群/.test(label) ? label : null;
+}
+
+function pendingBody(text, msg, store) {
+  const reference = /^(?:(?:就|那就|把|帮我)\s*)*(?:(?:发|发送|转发)\s*)?(?:刚才|刚刚|上面|上一条)?(?:的)?(?:那|这)(?:个|张|幅|一张)?(?:表情包|表情|图|图片)(?:发一下|发|吧|呀)?[。！!]*$/u;
+  if (reference.test(text)) return {
+    image: { sourceIds: msg.incomingImageIds?.length ? [...new Set(msg.incomingImageIds)] : recentImageIds(store, msg) },
+  };
+  const sticker = /^(?:那就|就|帮我)?\s*(?:发|发送)((?:(?:一)?(?:张|个)|.{1,30}的)?)表情包[。！!吧呀]*$/u.exec(text);
+  if (sticker) return { sticker: { cue: sticker[1] } };
+  const voice = /^(?:就|那就|帮我)?\s*(?:用语音说|发(?:一条|条|个)?语音说)\s*[:：]?\s*(.+)$/su.exec(text);
+  if (voice) return { voice: true, body: voice[1] };
+  const message = /^(?:(?:就说|就发|正文[:：]?|发这句|说[:：]|发[:：])\s*([^]+)|[“「『"]([^]+)[”」』"])$/u.exec(text);
+  return message ? { body: (message[1] || message[2]).replace(/^[：:\s]+/, '') } : null;
 }
 
 const raw=msg=>(msg.sources||[msg]).map(s=>String(s.text||'')).join('\n');
@@ -84,17 +105,28 @@ export function crossSendIntent(msg,store){
   const text=raw(msg),previous=store.data.crossSendReceipts?.[msg.session];
   if(/(?:发|发送)(?:出去|过去|出|过)?了(?:吗|没)|(?:[@＠]|艾特)(?:了|到)(?:吗|没)|发没发|有没有发|(?:怎么|为什么).{0,8}(?:没发|没看到|看不到)/.test(text)&&(/群/.test(text)||previous&&Date.now()-previous.time<30*60000))return{mode:'status'};
   const commandText=text.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/g,'');
+  const fragments = text.split('\n').map(fragment => fragment.trim()).filter(Boolean);
+  const contextText = fragments.at(-1) || '';
+  const batchGroup = fragments.length > 1 ? destinationOnly(fragments.at(-2)) : null;
+  if ((previous?.waitForBody || batchGroup) && /^(?:算了|取消|别发了|不用发了|不要发了)[。！!吧\s]*$/.test(contextText)) return { mode: 'cancel-body' };
   if(/不要|别发|别说|不用发|取消|假如|如果|他说|她说|举个例子|如何发|怎么发/.test(commandText))return null;
   if(/转发.{0,6}语音/.test(commandText))return null;
-  const contextText = (msg.sources || [msg]).map(source => String(source.text || '').trim()).filter(Boolean).at(-1) || '';
+  const correctedGroup = contextText.match(groupFollowup)?.[1]?.normalize('NFKC') || groupNumber(contextText);
+  if (correctedGroup && previous?.state === 'needs_target' && Date.now() - previous.time < 15 * 60000) {
+    return { mode: 'send', request: previous.request, target: correctedGroup, voice: previous.voice,
+      sticker: previous.sticker, mention: previous.mention, image: previous.image, body: previous.body, waitForBody: previous.waitForBody };
+  }
+  const directGroup = destinationOnly(contextText);
+  if (directGroup) return { mode: 'send', group: directGroup, waitForBody: true, request: text };
+  const body = pendingBody(contextText, msg, store);
+  if (body && (batchGroup || previous?.waitForBody && Date.now() - previous.time < 15 * 60000)) {
+    const group = batchGroup || previous.group;
+    return { mode: 'send', ...body, group, target: batchGroup ? undefined : previous.target,
+      request: batchGroup ? text : previous.request + '\n' + contextText };
+  }
   const image = referencedGroupImage(contextText, msg);
   if (image) return { mode: 'send', image: { ...image, sourceIds: image.sourceIds.length ? image.sourceIds : recentImageIds(store, msg) }, request: text };
   if (msg.images?.length) return null;
-  const correctedGroup = contextText.match(groupFollowup)?.[1]?.normalize('NFKC');
-  if (correctedGroup && previous?.state === 'needs_target' && Date.now() - previous.time < 15 * 60000) {
-    return { mode: 'send', request: previous.request, target: correctedGroup, voice: previous.voice,
-      sticker: previous.sticker, mention: previous.mention, image: previous.image };
-  }
   if (/^(?:我(?:现在)?去|我在|(?:你)?(?:为什么|为啥|怎么|是不是|有没有|记得))/.test(commandText.trim())) return null;
   const sticker = explicitGroupSticker(text.split('\n').at(-1));
   if (sticker) return { mode: 'send', sticker, request: text };
@@ -142,6 +174,11 @@ function targetGroup(groups,request){
 }
 export async function handleCrossSend(intent,msg,{agent,tools,store,log,validate}){
   store.data.crossSendReceipts||={};const receipts=store.data.crossSendReceipts;
+  if (intent.mode === 'cancel-body') {
+    delete receipts[msg.session];
+    store.save();
+    return '好，这条先不发。';
+  }
   if(intent.mode==='status'){
     const previous=receipts[msg.session];
     if(previous?.state==='confirmed')return previous.mention?'已经在那个群里 @ 到啦～':previous.voice?'语音已经发到那个群啦～':previous.sticker?'表情包已经发到那个群啦～':previous.image?'那张图已经发到群里啦～':'已经发到那个群啦～';
@@ -172,8 +209,14 @@ export async function handleCrossSend(intent,msg,{agent,tools,store,log,validate
   const previous = receipts[msg.session];
   const previousVerified = ['confirmed', 'not_sent', 'needs_content', 'needs_mention', 'previously_processed', 'uncertain'].includes(previous?.state) ? previous.target : undefined;
   const targetId = intent.target || (label && groupNumber(label)) || (implicit && (remembered || previousVerified));
+  if (intent.waitForBody) {
+    receipts[msg.session] = { state: targetId ? 'needs_content' : 'needs_target', time: Date.now(), target: targetId || undefined,
+      group: label, request: intent.request.slice(0, 1500), waitForBody: true };
+    store.save();
+    return null;
+  }
   const askForGroup = () => {
-    receipts[msg.session] = { state: 'needs_target', time: Date.now(), voice, mention, sticker, image, request: intent.request.slice(0, 1500) };
+    receipts[msg.session] = { state: 'needs_target', time: Date.now(), voice, mention, sticker, image, group: label, waitForBody: intent.waitForBody, body: intent.body, request: intent.request.slice(0, 1500) };
     store.save();
   };
   if (targetId && !chatAllowed(policy, 'group', targetId)) {
@@ -272,7 +315,7 @@ export async function handleCrossSend(intent,msg,{agent,tools,store,log,validate
     }
   }
   const history=mention||sticker||image?[]:(store.data.histories[msg.session]||[]).filter(r=>r.id!==msg.historyEntryId&&Date.now()-Date.parse(r.time)<15*60000).slice(-8).map(r=>({role:r.role,content:r.content.slice(0,500)}));
-  const draft=sticker||image ? null : mention ? { text: mention.text } : await agent.taskJSON('根据当前发送者明确要求及本私聊中已确认要公开的内容，拟一条发往已核验QQ群的消息。只返回{"text":"拟发正文"}。只能使用本人授权公开的内容；不披露其他私聊，不把口头承诺当作已经发送。目标已由程序确定，不另选群、不编群号、不自行@任何人。用户已给正文则保持原意，缺少要说的具体内容就text留空。'+(voice?'这条正文会合成为语音，只写实际要说的话，限200字。':''),{request:intent.request,target,speaker:msg.qqNickname||msg.name,history},{kind:'qq',maxTokens:400});
+  const draft=sticker||image ? null : mention ? { text: mention.text } : intent.body ? {text: intent.body} : await agent.taskJSON('根据当前发送者明确要求及本私聊中已确认要公开的内容，拟一条发往已核验QQ群的消息。只返回{"text":"拟发正文"}。只能使用本人授权公开的内容；不披露其他私聊，不把口头承诺当作已经发送。目标已由程序确定，不另选群、不编群号、不自行@任何人。用户已给正文则保持原意，缺少要说的具体内容就text留空。'+(voice?'这条正文会合成为语音，只写实际要说的话，限200字。':''),{request:intent.request,target,speaker:msg.qqNickname||msg.name,history},{kind:'qq',maxTokens:400});
   if(!sticker&&!image&&(typeof draft.text!=='string'||(!mention&&!draft.text.trim())||draft.text.trim().length>(voice?200:1000))){receipts[msg.session]={state:'needs_content',time:Date.now(),target:target.id,voice,request:intent.request.slice(0,1500)};store.save();return'群找到了，具体要说哪句话呀？我还没发送。';}
   validate();tools.targets.add('group:'+target.id);
   const operationKey = 'qq-cross-command:' + msg.session + ':' + (msg.id || tools.current.key);

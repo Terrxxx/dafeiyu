@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { QQPeers } from './qq-peers.js';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { messageParts } from './message-parts.js';
+import { messageParts, messagePartDelay } from './message-parts.js';
 
 export function parseMessage(event, config, skipped = () => {}) {
   if (event.post_type !== 'message' || String(event.user_id) === String(event.self_id)) return null;
@@ -128,10 +128,10 @@ export class QQ {
     }
     return this.sendParts(kind, target, parts, message);
   }
-  async sendParts(kind, target, parts, prefix) {
+  async sendParts(kind, target, parts, prefix, wait = delay) {
     const receipts = [];
     for (let i = 0; i < parts.length; i++) {
-      if (i) await delay(900);
+      if (i) await wait(messagePartDelay(parts[i]));
       try {
         receipts.push(await this.call(kind === 'group' ? 'send_group_msg' : 'send_private_msg', {
           [kind === 'group' ? 'group_id' : 'user_id']: Number(target),

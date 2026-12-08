@@ -33,8 +33,10 @@ test('failed partial send stops subsequent bubbles and preserves uncertain actio
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const store = new Store(directory); const qq = new QQ({}, () => {}); let calls = 0;
   qq.call = async () => { if (++calls === 2) throw new Error('timeout'); return { message_id: 1 }; };
-  await assert.rejects(store.once('parts', () => qq.send('private', '123', '一\n\n二\n\n三')), /已确认 1\/3/);
-  await store.once('parts', () => qq.send('private', '123', '一\n\n二\n\n三'));
+  const parts = ['第一段。'.repeat(17), '第二段。'.repeat(17), '第三段。'.repeat(17)];
+  const send = () => qq.sendParts('private', '123', messageParts(parts.join('\n\n')), [], async () => {});
+  await assert.rejects(store.once('parts', send), /已确认 1\/3/);
+  await store.once('parts', send);
   assert.equal(calls, 2); assert.equal(store.data.actions.parts.state, 'uncertain');
   store.reserve('outgoing', 3, 2);
   assert.throws(() => store.reserve('outgoing', 3, 2));
@@ -55,4 +57,19 @@ test('background work runs without messages, repeats after errors, and stops cle
   stopped = true;
   await pending.shift().fn();
   assert.equal(calls, 2); assert.equal(timers.size, 0); assert.equal(pending.length, 0);
+});
+
+test('连续短句会并成自然段，长段之间按每段长度等候', async () => {
+  assert.deepEqual(messageParts('嗯。\n\n我看到了。\n\n这个挺有意思。'), ['嗯。\n我看到了。\n这个挺有意思。']);
+  const qq = new QQ({}, () => {});
+  const events = [];
+  qq.call = async (_action, args) => {
+    events.push(args.message[0].data.text);
+    return { message_id: events.length };
+  };
+  const text = ['第一段。'.repeat(17), '第二段。'.repeat(17), '第三段。'.repeat(20)];
+  await qq.sendParts('private', '123', messageParts(text.join('\n\n')), [], async ms => { events.push(ms); });
+  assert.equal(events.length, 5);
+  assert.deepEqual([events[0], events[2], events[4]], text);
+  assert.ok(events[1] > 1400 && events[3] > events[1] && events[3] <= 3600);
 });

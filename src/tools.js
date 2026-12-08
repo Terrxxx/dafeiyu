@@ -7,7 +7,8 @@ import {checkBalance} from './api-balance.js';
 import { assertQQTool, canOperateQQ, isQQAdmin, isPrivateSender } from './qq-policy.js';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { messageParts } from './message-parts.js';
+import { messageParts, messagePartDelay } from './message-parts.js';
+import { setTimeout as delay } from 'node:timers/promises';
 import { downloadImage, imageUrl } from './images.js';
 import { incomingStickerCandidates, readQQStickerFavorites } from './qq-stickers.js';
 import { Personality } from './personality.js';
@@ -160,6 +161,7 @@ export class SocialTools {
     const messages = [];
     for (const part of parts) {
       const first = messages.length === 0;
+      if (!first) await delay(messagePartDelay(part));
       messages.push(await sendQQVoice(this, {
         kind, target, text: part, quote: first && options?.replyTo !== undefined,
         atUserIds: first ? options?.atUserIds : [],

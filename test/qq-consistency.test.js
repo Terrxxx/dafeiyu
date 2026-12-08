@@ -364,3 +364,48 @@ test('把这个熊大发群里会绑定最近那张收藏图和已记住的目�
   assert.match(f.sent.at(-1).text, /那张图发到群里/);
   assert.equal(f.store.data.crossSendReceipts[f.msg.session].image, true);
 });
+
+test('先记住群再接收到上一张表情包，合并批和分开两轮都能执行', async t => {
+  const f = fixture(t);
+  const item = f.tools.media.ingest('data:image/png;base64,YmVhcg==', '表情包，棕熊托着下巴', f.msg.session);
+  f.tools.media.markSticker(item.id);
+  f.store.appendHistory(f.msg.session, 'assistant', '[图片 '+item.id+']', 64);
+  f.store.data.crossSendTargets = { [f.msg.session]: '743265198' };
+  const groupList = f.qq.call;
+  let images = 0;
+  f.qq.call = async (action, args) => {
+    if (action === 'get_group_list') return groupList(action);
+    assert.equal(action, 'send_group_msg');
+    assert.equal(args.group_id, 743265198);
+    assert.equal(args.message[0].type, 'image');
+    return { message_id: ++images };
+  };
+  f.agent.planQQTurn = f.agent.taskJSON = () => assert.fail('已知目标、素材或正文无需模型');
+  const say = (id,text) => handleQQMessage({ ...f.msg, id, text }, id, f.env);
+  let waits = 0;
+  f.env.throttle.wait = async () => { waits++; };
+  await say('half-target', '发群里');
+  assert.equal(images, 0);
+  assert.equal(f.sent.length, 0);
+  assert.equal(waits, 0);
+  assert.equal(f.store.data.crossSendReceipts[f.msg.session].waitForBody, true);
+  await say('half-image', '发刚才那个表情包');
+  assert.equal(images, 1);
+  assert.equal(f.store.data.crossSendReceipts[f.msg.session].state, 'confirmed');
+
+  const batch = mergeMessages([
+    { ...f.msg, id: 'merged-group', text: '发群里' },
+    { ...f.msg, id: 'merged-image', text: '发刚才那个表情包' },
+  ]);
+  await handleQQMessage(batch, 'merged', f.env);
+  assert.equal(images, 2);
+  await say('half-text-target', '发群里');
+  await say('half-text', '就说：晚安');
+  assert.equal(f.sent.filter(row => row.kind === 'group').at(-1).text, '晚安');
+  await say('cancel-target', '发群里');
+  await say('cancel-body', '算了');
+  assert.equal(f.store.data.crossSendReceipts[f.msg.session], undefined);
+  await say('cancel-merged', '发群里\n算了');
+  assert.equal(f.store.data.crossSendReceipts[f.msg.session], undefined);
+  assert.equal(images, 2);
+});
