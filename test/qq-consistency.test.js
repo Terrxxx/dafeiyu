@@ -171,6 +171,47 @@ test('仅在指令要求语音时使用原生语音，普通私聊和引用正�
   assert.equal(intent('大肥鱼，去朋友小屋发条语音说「晚安」').voice, true);
 });
 
+test('私聊被骂会扣好感并回怼，重复处理与醒后补读不会重复回怼', async t => {
+  const f = fixture(t);
+  const text = '你个傻逼';
+  f.agent.taskJSON = async prompt => {
+    assert.match(prompt, /明确骂本账号时必须标hurtful/);
+    return { users: [{ id: f.msg.sender, reaction: 'hurtful', evidence: text }] };
+  };
+  await handleQQMessage({ ...f.msg, text }, 'insult', f.env);
+  assert.equal(f.agent.feelings.user(f.msg.sender).affinity, -3);
+  assert.match(f.sent[0].text, /^靠/);
+  await handleQQMessage({ ...f.msg, text }, 'insult', f.env);
+  assert.equal(f.agent.feelings.user(f.msg.sender).affinity, -3);
+  assert.equal(f.sent.length, 1);
+  await handleQQMessage({ ...f.msg, text, unreadReview: true }, 'old-insult', f.env);
+  assert.equal(f.agent.feelings.user(f.msg.sender).affinity, -6);
+  assert.equal(f.sent.length, 1);
+});
+
+test('群聊只回怼实际骂本账号的人，并按原消息回复其他提问者', async t => {
+  const f = fixture(t);
+  f.qq.send = async (kind, target, text, options) => {
+    f.sent.push({ kind, target, text, options });
+    return { message_id: f.sent.length };
+  };
+  const group = { ...f.msg, kind: 'group', session: 'qq:group:743265198', target: '743265198', selfId: '999999', peerCount: 0 };
+  const insult = { ...group, id: '61', sender: '111111', text: '你个傻逼。', mentioned: true };
+  const question = { ...group, id: '62', sender: '222222', text: '你在干嘛？', mentioned: true };
+  const other = { ...group, id: '63', sender: '333333', text: '你个傻逼。', atUserIds: ['444444'] };
+  f.agent.taskJSON = async prompt => {
+    if (prompt.includes('漏答')) return { replies: [{ ref: '1', reply: '在听歌' }] };
+    return { engage: false, users: [
+      { id: insult.sender, reaction: 'hurtful', evidence: insult.text },
+      { id: other.sender, reaction: 'hurtful', evidence: other.text },
+    ] };
+  };
+  await handleQQMessage(mergeMessages([insult, question, other]), 'mixed-insult', f.env);
+  assert.equal(f.agent.feelings.user(insult.sender).affinity, -3);
+  assert.equal(f.agent.feelings.user(other.sender).affinity, 0);
+  assert.deepEqual(f.sent.map(row => [row.options.replyTo, row.text]), [['62', '在听歌'], ['61', '靠，说话别这么欠。']]);
+});
+
 test('跨群 @ 按真实群成员发送 OneBot at 段，空正文和带文字均支持', async t => {
   const f = fixture(t);
   const payloads = [];

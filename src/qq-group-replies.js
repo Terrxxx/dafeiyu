@@ -5,7 +5,14 @@ import { confirmedMessage } from './qq-processing.js';
 
 const question = /[?？]|[吗嘛呢][。！!~～\s]*$|怎么|为什么|为啥|什么|哪[个里儿些种]|多少|几点|多久|能不能|可不可以|有没有|是不是|要不要|会不会/;
 
-export function groupReplyTargets(msg) {
+// A short retort addresses the behavior and ends the exchange.
+export function insultReply(affinity) {
+  if (affinity <= -15) return '少他妈骂人，到此为止。';
+  if (affinity <= -6) return '操，别蹬鼻子上脸。';
+  return '靠，说话别这么欠。';
+}
+
+export function groupReplyTargets(msg, insults = new Map()) {
   if (msg.kind !== 'group' || msg.unreadReview) return [];
   const bySender = new Map();
   for (const source of msg.sources || [msg]) {
@@ -22,7 +29,11 @@ export function groupReplyTargets(msg) {
     if (address === 'self' || !item.required) item.source = source;
     item.required ||= address === 'self';
   }
-  return bySender.size > 1 ? [...bySender.values()] : [];
+  for (const [sender, { source, affinity }] of insults) {
+    const item = bySender.get(sender) || { ref: String(bySender.size + 1), questions: [] };
+    bySender.set(sender, { ...item, source, required: true, retort: insultReply(affinity) });
+  }
+  return bySender.size > 1 || insults.size ? [...bySender.values()] : [];
 }
 
 function collectReplies(proposed, targets, result, maySing, stickers) {
@@ -50,6 +61,10 @@ export async function replyToGroupBatch(targets, result, msg, {
   const replies = new Map();
   for (const item of targets) {
     if (!item.required) continue;
+    if (item.retort) {
+      replies.set(item.ref, { text: item.retort, skipIllustration: true });
+      continue;
+    }
     const text = qqIdentityReply({ ...msg, ...item.source, sources: [item.source] }, policy);
     if (text) replies.set(item.ref, { text, skipIllustration: true });
   }

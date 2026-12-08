@@ -9,7 +9,7 @@ import { qzoneReadIntent, readRequestedSpace, qzoneReadMaterial } from './qzone-
 import {messageStage} from './qq-processing.js';
 import {sourceAddress} from './group-addressing.js';
 import {crossSendIntent,handleCrossSend,crossSendPromise} from './qq-cross-send.js';
-import { groupReplyTargets, replyToGroupBatch } from './qq-group-replies.js';
+import { groupReplyTargets, insultReply, replyToGroupBatch } from './qq-group-replies.js';
 import { qqIllustrationPrompt, tryQQIllustration } from './qq-features.js';
 import { incomingStickerCandidates, readQQStickerFavorites, stickerCollectionIntent } from './qq-stickers.js';
 
@@ -120,7 +120,8 @@ export async function handlePlannedQQ(msg,key,{agent,store,tools,qq,throttle,log
     result.reply='';result.image='';result.voice='';result.capabilities=[];result.summary='群聊未确认适合本账号参与，保持安静';
   }
   validate();
-  try { agent.feelings.applyChat(msg,{users:Array.isArray(result.users)?result.users:[]},'chat:'+key); }
+  let insults;
+  try { insults = agent.feelings.applyChat(msg,{users:Array.isArray(result.users)?result.users:[]},'chat:'+key); }
   catch(error){store.audit('chat-analysis-rejected',{reason:error.message});}
   if (energyMode !== 'fog' && typeof result.saveSticker === 'string' &&
       incomingStickerCandidates(tools.media, msg).some(item => item.id === result.saveSticker)) {
@@ -132,7 +133,12 @@ export async function handlePlannedQQ(msg,key,{agent,store,tools,qq,throttle,log
   if(Array.isArray(result.style)&&result.style.length){agent.personality.applyReflection(msg.session,result.style,(msg.sources||[msg]).map(s=>({role:'user',content:s.text||''})));}
   const mayIllustrate = source => !explicitImagePrompt(source.text) &&
     !/(?:发|转发|发送)(?:到|给).{0,20}(?:群|好友|空间|动态)/.test(source.text || '');
-  const groupTargets = groupReplyTargets(msg);
+  const privateInsult = msg.kind === 'private' && !msg.unreadReview && insults?.get(String(msg.sender));
+  if (privateInsult) {
+    await send(insultReply(privateInsult.affinity));
+    return;
+  }
+  const groupTargets = groupReplyTargets(msg, insults);
   if (groupTargets.length && await replyToGroupBatch(groupTargets, result, msg, {
     agent, tools, throttle, policy, energyMode, epoch, validate, log, mayIllustrate,
   })) return;
