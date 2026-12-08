@@ -117,12 +117,14 @@ export class QQ {
     });
   }
   send(kind, target, text, options = {}) {
-    const parts = messageParts(text);
+    const mentionOnly = kind === 'group' && options.atUserIds?.length && !String(text || '').trim();
+    const parts = mentionOnly ? [''] : messageParts(text);
     const message = [];
     if (options.replyTo !== undefined) message.push({ type: 'reply', data: { id: String(options.replyTo) } });
     if (kind === 'group') for (const id of options.atUserIds || []) {
       if (!/^[1-9]\d*$/.test(String(id))) throw new Error('无效的@用户ID');
-      message.push({ type: 'at', data: { qq: String(id) } }, { type: 'text', data: { text: ' ' } });
+      message.push({ type: 'at', data: { qq: String(id) } });
+      if (!mentionOnly) message.push({ type: 'text', data: { text: ' ' } });
     }
     return this.sendParts(kind, target, parts, message);
   }
@@ -133,7 +135,7 @@ export class QQ {
       try {
         receipts.push(await this.call(kind === 'group' ? 'send_group_msg' : 'send_private_msg', {
           [kind === 'group' ? 'group_id' : 'user_id']: Number(target),
-          message: [...(i === 0 ? prefix : []), { type: 'text', data: { text: parts[i] } }],
+          message: [...(i === 0 ? prefix : []), ...(parts[i] ? [{ type: 'text', data: { text: parts[i] } }] : [])],
         }));
       } catch (error) {
         throw new Error(`QQ 分条发送中断（已确认 ${receipts.length}/${parts.length} 条）：${error.message}`);

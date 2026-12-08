@@ -144,7 +144,7 @@ export class SocialTools {
     const voiceOnly = kind === 'group' ? policy?.groupVoiceOnly : kind === 'private' && policy?.privateVoiceOnly;
     if (options?.voice !== true || !voiceOnly || policy.voiceEnabled === false ||
         !this.config.mediaModels?.speech || !this.components.allowed('qq_send_voice')) {
-      this.outgoing(false, text);
+      this.outgoing(false, !text && options?.atUserIds?.length ? null : text);
       const { voice, ...sendOptions } = options || {};
       return this.qq.send(kind, target, text, sendOptions);
     }
@@ -162,7 +162,7 @@ export class SocialTools {
     }
     return messages.length === 1 ? messages[0] : { messages, count: messages.length };
   }
-  async call(name, args) {
+  async call(name, args, { operationKey } = {}) {
     if (name === 'qq_generate_media' && this.current) args = { ...args, kind: this.current.kind, target: this.current.target };
     const reply=this.current&&(name==='qq_reply_current'||args?.kind===this.current.kind&&String(args?.target)===String(this.current.target))&&['qq_reply_current','qq_send_message','qq_send_voice','qq_send_image','qq_send_sticker'].includes(name);
     const currentGeneration = name === 'qq_generate_media' && this.current;
@@ -174,7 +174,7 @@ export class SocialTools {
     }
     this.operationEpoch = memoryEpoch(this.store);
     try {
-      const result = await this.callChecked(name, args);
+      const result = await this.callChecked(name, args, operationKey);
       const confirmed = confirmedMessage(result?.[mediaReceipt] || result);
       if (currentGeneration && confirmed && args.mediaKind !== 'image') this.currentTextAttempted = true;
       if ((reply || currentGeneration) && confirmed) messageStage(this.store, this.current, 'replied');
@@ -189,7 +189,7 @@ export class SocialTools {
     catch(error){if(reply || currentGeneration)this.store.qqProcessing?.fail(this.current,error);throw error;}
     finally { this.operationEpoch = null; }
   }
-  async callChecked(name, args) {
+  async callChecked(name, args, operationKey) {
     this.sleep?.assertAwake();
     if(this.chatToolNames&&!this.chatToolNames.has(name))throw Error('工具不在本任务允许列表');
     if (!this.privateToolAllowed(name, args)) throw new Error('只有管理员（爸）能通过私聊要求执行操作；普通用户仅可在当前会话正常聊天');
@@ -197,7 +197,9 @@ export class SocialTools {
     if(biliFlags[name]&&this.config.bilibili[biliFlags[name]]===false)throw Error('此B站能力已关闭');
     if(this.inboxPeer&&!(name==='bili_read_messages'&&String(args.peer)===this.inboxPeer||name==='bili_reply_message'&&String(args.peer)===this.inboxPeer))throw Error('私信处理轮次只能查看与回复对应会话');
     if(this.inboxNotice&&!(name==='bili_reply_notice'&&args.ref===this.inboxNotice))throw Error('通知轮次只允许回复指定通知');
-    if (['qq_send_message', 'qq_reply_current', 'qq_send_voice'].includes(name)) args = { ...args, text: chatText(args.text) };
+    const mentionOnly = name === 'qq_send_message' && args.kind === 'group' &&
+      Array.isArray(args.atUserIds) && args.atUserIds.length && args.text === '';
+    if (!mentionOnly && ['qq_send_message', 'qq_reply_current', 'qq_send_voice'].includes(name)) args = { ...args, text: chatText(args.text) };
     if (['qq_send_message', 'qq_reply_current', 'qq_send_voice'].includes(name)) this.sleep?.assertTemporalReply?.(args.text, !this.current);
     if (this.sleep?.windDown?.()?.active && !this.current && ['qq_send_message', 'qq_send_voice', 'qq_send_image', 'qq_send_sticker'].includes(name)) throw new Error('正在睡前收尾，暂不新开主动聊天');
     if(!this.components.allowed(name))throw Error('站点或用户已关闭此组件');
@@ -254,7 +256,7 @@ export class SocialTools {
     const questionScope = textRecipient && ['private', 'group'].includes(textRecipient.kind) &&
       /^[1-9]\d*$/.test(String(textRecipient.target)) ?
       `qq:${textRecipient.kind === 'private' ? 'user' : 'group'}:${textRecipient.target}` : null;
-    if (questionScope) {
+    if (questionScope && !operationKey) {
       const text = withoutRepeatedQuestions(this.store, questionScope, args.text, { proactive: !this.current });
       if (text !== args.text) {
         this.store.audit('qq-repeat-question', { scope: questionScope, skipped: !text });
@@ -263,7 +265,7 @@ export class SocialTools {
       }
     }
     try {
-      const result = await this.execute(name, args);
+      const result = await this.execute(name, args, operationKey);
       if (result?.skipped || result?.alreadyLiked) return result;
       const receipt=result?.[mediaReceipt]||result;
       if (questionScope && confirmedMessage(receipt)) recordQuestion(this.store, questionScope, args.text);
@@ -290,8 +292,8 @@ export class SocialTools {
       throw error;
     }
   }
-  async execute(name, args) {
-    if (qqFeatureSchemas.some(s => s.function.name === name)) return executeQQFeature(this, name, args);
+  async execute(name, args, operationKey) {
+    if (qqFeatureSchemas.some(s => s.function.name === name)) return executeQQFeature(this, name, args, operationKey);
     if(['bili_my_fans','bili_my_notices','bili_my_messages','bili_read_messages','bili_reply_message','bili_reply_notice'].includes(name)){
       if(!this.config.bilibili.enabled)throw Error('B站未启用');if(!(name==='bili_my_fans'?['autonomous-browse','autonomous-social']:['autonomous-inbox']).includes(this.scope))throw Error('站内信仅供对应后台会话读取，不转入QQ或公开分享轮次');
       const readers={bili_my_fans:['ownFans',[args.page??1]],bili_my_notices:['notices',[args.type]],bili_my_messages:['dmSessions',[]],bili_read_messages:['dmMessages',[args.peer]]};
@@ -478,7 +480,7 @@ export class SocialTools {
     if (name === 'qq_send_message') {
       if (!this.config.qq.enabled) throw new Error('QQ已禁用');
       if (!this.targets.has(`${args.kind}:${args.target}`)) throw new Error('请先查询可用QQ目标');
-      if (!args.text?.trim()) throw new Error('消息不能为空');
+      if (!args.text?.trim() && !args.atUserIds?.length) throw new Error('消息不能为空');
       if (this.current && args.kind === this.current.kind && args.target === this.current.target) throw new Error('向当前会话回复请使用qq_reply_current');
       const atUserIds = args.atUserIds || [];
       if (!Array.isArray(atUserIds) || atUserIds.length > 3 || atUserIds.some(x => !/^[1-9]\d*$/.test(String(x)))) throw new Error('@对象必须是最多3个QQ号');
@@ -488,13 +490,15 @@ export class SocialTools {
         if (atUserIds.some(id => !members.some(x => String(x.user_id) === String(id)))) throw new Error('@对象不是目标群成员');
       }
       const videos = [...new Set(args.text.match(/BV[0-9A-Za-z]{10}/g) || [])].sort();
-      const hash = createHash('sha256').update(videos.length ? videos.join(',') : args.text.trim()).digest('hex').slice(0, 20);
-      return this.store.once(`qq-share:${args.kind}:${args.target}:${hash}`, async () => {
+      const dedupeText = videos.length ? videos.join(',') : args.text.trim();
+      const dedupeInput = atUserIds.length ? JSON.stringify([dedupeText, [...new Set(atUserIds.map(String))].sort()]) : dedupeText;
+      const hash = createHash('sha256').update(dedupeInput).digest('hex').slice(0, 20);
+      return this.store.once(operationKey || `qq-share:${args.kind}:${args.target}:${hash}`, async () => {
         const receipt = await this.sendQQChat(args.kind, args.target, args.text, { atUserIds });
         if(!confirmedMessage(receipt))throw new Error('QQ未返回完整消息ID，跨会话发送状态不明');
         (this.crossSendConfirmed||=[]).push({kind:args.kind,target:String(args.target)});
         const session = `qq:${args.kind === 'group' ? 'group' : 'user'}:${args.target}`;
-        this.store.appendHistory(session, 'assistant', args.text, this.config.agent.historyMessages);
+        this.store.appendHistory(session, 'assistant', atUserIds.length ? atUserIds.map(id => '@' + id).join(' ') + (args.text ? ' ' + args.text : '') : args.text, this.config.agent.historyMessages);
         return receipt;
       });
     }

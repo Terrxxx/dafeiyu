@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
-import{Store}from'../src/store.js';import{Agent}from'../src/agent.js';import{SocialTools}from'../src/tools.js';import{conversationPacket}from'../src/context-packet.js';import{handleQQMessage}from'../src/qq-handler.js';import{mergeMessages}from'../src/message-buffer.js';import{parseMessage}from'../src/qq.js';import{sourceAddress,addressDecision,resolveGroupAddress}from'../src/group-addressing.js';import{crossSendPromise,crossSendIntent}from'../src/qq-cross-send.js';import{confirmedMessage}from'../src/qq-processing.js';import{writeUserControl}from'../src/user-controls.js';
+import{Store}from'../src/store.js';import{Agent}from'../src/agent.js';import{SocialTools}from'../src/tools.js';import{conversationPacket}from'../src/context-packet.js';import{handleQQMessage}from'../src/qq-handler.js';import{mergeMessages}from'../src/message-buffer.js';import{QQ,parseMessage}from'../src/qq.js';import{sourceAddress,addressDecision,resolveGroupAddress}from'../src/group-addressing.js';import{crossSendPromise,crossSendIntent}from'../src/qq-cross-send.js';import{confirmedMessage}from'../src/qq-processing.js';import{writeUserControl}from'../src/user-controls.js';
 function fixture(t){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dfy-consistent-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));const store=new Store(dir),config={qq:{enabled:true,adminUsers:['123456'],groupTalkEnabled:true},agent:{historyMessages:64,maxOutputTokens:650,maxOutgoingPerHour:1000}},sent=[];const qq={policy:()=>config.qq,call:async name=>{assert.equal(name,'get_group_list');return[{group_id:743265198,group_name:'朋友小屋'},{group_id:888888,group_name:'另一个群'}];},send:async(kind,target,text)=>{sent.push({kind,target,text});return{message_id:sent.length};}};const tools=new SocialTools(config,store,qq,{});t.after(()=>tools.components.close());const agent=new Agent(config,store,tools),msg={kind:'private',session:'qq:user:123456',target:'123456',sender:'123456',name:'测试照顾者',id:'one',text:'去群里说\n743265198 这个群',images:[]};return{dir,store,config,qq,sent,tools,agent,msg,env:{store,tools,agent,qq,throttle:{wait:async()=>{}},log(){}}};}
 
 test('同一QQ在群与私聊沿用配置身份；只向当前参与者提供照顾者映射，不带私聊正文',t=>{
@@ -95,11 +95,12 @@ test('询问为什么群里说错、回忆之前发言、用户陈述或撤销�
   for(const text of ['为什么你在群里说没有主人','我已经在群里说了','你昨天在群里说了什么','他说去群里说一句','不要去群里发','你会不会给群发消息','给朋友小屋群发这张图片','不要去743265198发说你好','昨天去743265198发了什么'])assert.equal(crossSendIntent({...f.msg,text},f.store),null,text);
   for(const text of ['你现在去群里说晚安','那你在群里说','请你帮我给朋友小屋群发个消息'])assert.equal(crossSendIntent({...f.msg,text},f.store)?.mode,'send',text);
 });
-test('补充正文可接续已确认的群目标；同内容再次请求不重复发送也不假称新成功',async t=>{
+test('补充正文可接续已确认的群目标；新指令可重复正文，同一入站ID不重复发送',async t=>{
   const f=fixture(t);let draft=0;f.agent.taskJSON=async()=>({text:++draft===1?'':'晚安'});
   await handleQQMessage(f.msg,'empty',f.env);assert.equal(f.store.data.crossSendReceipts[f.msg.session].state,'needs_content');assert.equal(f.sent.filter(s=>s.kind==='group').length,0);
   await handleQQMessage({...f.msg,id:'content',text:'就说：晚安'},'content',f.env);assert.equal(f.sent.filter(s=>s.kind==='group').length,1);
-  await handleQQMessage({...f.msg,id:'same'},'same',f.env);assert.equal(f.sent.filter(s=>s.kind==='group').length,1);assert.match(f.sent.at(-1).text,/没有重复发送/);
+  await handleQQMessage({...f.msg,id:'same'},'same',f.env);assert.equal(f.sent.filter(s=>s.kind==='group').length,2);
+  await handleQQMessage({...f.msg,id:'same'},'same',f.env);assert.equal(f.sent.filter(s=>s.kind==='group').length,2);assert.equal(f.store.data.crossSendReceipts[f.msg.session].state,'previously_processed');
 });
 test('睡眠未读保留逐条@、引用和群名片，不把整批的@自己复制给所有人',async t=>{
   const {rememberSleepUnread}=await import('../src/sleep-inbox.js');const f=fixture(t),base={...f.msg,kind:'group',session:'qq:group:743265198',target:'743265198',selfId:'999999',peerCount:1};
@@ -168,4 +169,198 @@ test('仅在指令要求语音时使用原生语音，普通私聊和引用正�
   assert.equal(intent('去743265198发说「请发一条语音」').voice, false);
   assert.equal(intent('去743265198发消息：请发一条语音').voice, false);
   assert.equal(intent('大肥鱼，去朋友小屋发条语音说「晚安」').voice, true);
+});
+
+test('跨群 @ 按真实群成员发送 OneBot at 段，空正文和带文字均支持', async t => {
+  const f = fixture(t);
+  const payloads = [];
+  const groupList = f.qq.call;
+  const roster = [
+    { user_id: 234567, card: '泡泡', nickname: '小泡' },
+    { user_id: 345678, card: '同名', nickname: '小白' },
+    { user_id: 456789, card: '同名', nickname: '小黑' },
+  ];
+  f.qq.call = async (action, args) => {
+    if (action === 'get_group_list') return groupList(action);
+    if (action === 'get_group_member_list') {
+      assert.equal(args.group_id, 743265198);
+      return roster;
+    }
+    assert.equal(action, 'send_group_msg');
+    payloads.push(args.message);
+    return { message_id: 100 + payloads.length };
+  };
+  const mockSend = f.qq.send;
+  f.qq.sendParts = QQ.prototype.sendParts;
+  f.qq.send = (kind, ...args) => kind === 'group' ? QQ.prototype.send.call(f.qq, kind, ...args) : mockSend(kind, ...args);
+  f.agent.taskJSON = () => assert.fail('指名 @ 不需要模型拟稿');
+  f.agent.planQQTurn = () => assert.fail('明确跨群 @ 不应落回普通聊天');
+  const say = (id, text, extra = {}) => handleQQMessage({ ...f.msg, id, text, ...extra }, id, f.env);
+  await say('at-first', '去朋友小屋群@泡泡');
+  assert.deepEqual(payloads[0], [{ type: 'at', data: { qq: '234567' } }]);
+  assert.match(f.sent.at(-1).text, /@ 到啦/);
+  await say('at-status', '@了吗？');
+  assert.equal(payloads.length, 1);
+  assert.match(f.sent.at(-1).text, /@ 到啦/);
+
+  await say('at-ambiguous', '去743265198艾特同名说：晚安');
+  assert.equal(payloads.length, 1);
+  assert.match(f.sent.at(-1).text, /没能唯一确认/);
+  await say('at-clarify', '345678');
+  assert.deepEqual(payloads[1], [
+    { type: 'at', data: { qq: '345678' } }, { type: 'text', data: { text: ' ' } },
+    { type: 'text', data: { text: '晚安' } },
+  ]);
+  await say('at-another', '去朋友小屋群@456789说：晚安');
+  assert.equal(payloads[2][0].data.qq, '456789');
+  await say('at-native-target', '去别的群里', { atUserIds: ['456789'] });
+  assert.match(f.sent.at(-1).text, /哪个群/);
+  await say('at-group-clarify', '743265198');
+  assert.deepEqual(payloads[3], [{ type: 'at', data: { qq: '456789' } }]);
+
+  await say('at-all', '去743265198群@全体成员');
+  assert.match(f.sent.at(-1).text, /具体群成员/);
+  assert.equal(payloads.length, 4);
+  f.config.qq.groupBlocklist = ['743265198'];
+  await say('at-blocked', '去743265198群@泡泡');
+  assert.equal(payloads.length, 4);
+});
+
+test('跨群 @ 的群名、补充群号和成员QQ号独立；新指令可重复 @ 同一人', async t => {
+  const f = fixture(t);
+  const groupList = f.qq.call;
+  f.qq.call = async (action, args) => {
+    if (action === 'get_group_list') return groupList(action);
+    assert.equal(action, 'get_group_member_list');
+    assert.equal(args.group_id, 743265198);
+    return [{ user_id: 888888, card: '泡泡' }];
+  };
+  const mockSend = f.qq.send;
+  const at = [];
+  f.qq.send = (kind, target, text, options) => {
+    if (kind === 'group') at.push(options.atUserIds);
+    return mockSend(kind, target, text);
+  };
+  f.agent.planQQTurn = () => assert.fail('不能回到普通聊天只口头承诺');
+  const say = (id, text) => handleQQMessage({ ...f.msg, id, text }, id, f.env);
+
+  await say('request-1', '去「朋友小屋」@888888');
+  await say('request-2', '去朋友小屋 @888888');
+  await say('request-2', '去朋友小屋 @888888');
+  assert.deepEqual(at, [['888888'], ['888888']]);
+
+  await say('no-group', '去别的群里 @888888');
+  assert.equal(at.length, 2);
+  assert.match(f.sent.at(-1).text, /要发到哪个群/);
+  await say('only-group', '群号是 ７４３２６５１９８。');
+  assert.equal(at.length, 3);
+
+  await say('prefixed-group', '去群号：743265198 @888888');
+  assert.equal(at.length, 4);
+  f.config.qq.groupBlocklist = ['743265198'];
+  await say('blocked-group', '去群号：743265198 @888888');
+  assert.equal(at.length, 4);
+  assert.match(f.sent.at(-1).text, /设置不允许/);
+});
+
+test('新的明确跨群语音可复用正文，同一 QQ 入站ID不重复合成', async t => {
+  const f = fixture(t);
+  const groupList = f.qq.call;
+  let sent = 0;
+  f.qq.call = async (action, args) => {
+    if (action === 'get_group_list') return groupList(action);
+    assert.equal(args.message[0].type, 'record');
+    return { message_id: ++sent };
+  };
+  f.tools.synthesizeSpeech = async () => Buffer.from('mock audio');
+  f.agent.taskJSON = async () => ({ text: '晚安' });
+  for (const id of ['voice-first', 'voice-second', 'voice-second']) {
+    await handleQQMessage({ ...f.msg, id, text: '去743265198发语音说晚安' }, id, f.env);
+  }
+  assert.equal(sent, 2);
+});
+
+test('跨群发表情走已核验的收藏与 OneBot 图片回执，不回发到私聊', async t => {
+  const f = fixture(t);
+  const item = f.tools.media.ingest('data:image/png;base64,dW5hbXVzZWQ=', '表情包，猫咪无语翻白眼', 'qq-sticker-sync');
+  f.tools.media.markSticker(item.id);
+  const list = f.qq.call;
+  const sent = [];
+  let fail = false;
+  f.qq.call = async (name, args) => {
+    if (name === 'get_group_list') return list(name);
+    assert.equal(name, 'send_group_msg');
+    assert.equal(args.group_id, 743265198);
+    assert.deepEqual(args.message.map(segment => segment.type), ['image']);
+    sent.push(args);
+    return fail ? {} : { message_id: 42 };
+  };
+  f.agent.planQQTurn = () => assert.fail('明确跨群表情不进入闲聊');
+  f.agent.taskJSON = async (_prompt, input) => {
+    assert.equal(input.candidates[0].id, item.id);
+    return { imageId: item.id };
+  };
+  const say = (id, text) => handleQQMessage({ ...f.msg, id, text }, id, f.env);
+  assert.equal(crossSendIntent({ ...f.msg, text: '去你的QQ表情包收藏夹发一张你最喜欢的表情包' }, f.store), null);
+  await say('sticker-send', '发那张无语的表情包到743265198群里');
+  assert.equal(sent.length, 1);
+  assert.match(f.sent.at(-1).text, /表情包发到群里/);
+  await say('sticker-status', '发了吗？');
+  assert.equal(sent.length, 1);
+  assert.match(f.sent.at(-1).text, /表情包已经发到/);
+  fail = true;
+  await say('sticker-target', '去别的群里发一张无语的表情包');
+  assert.match(f.sent.at(-1).text, /哪个群/);
+  await say('sticker-target-id', '743265198');
+  assert.equal(sent.length, 2);
+  assert.match(f.sent.at(-1).text, /没有确认发送成功/);
+  assert.equal(f.store.data.crossSendReceipts[f.msg.session].state, 'uncertain');
+});
+
+test('最近审核过的群跨会话轮次记住，明确改群会更新，另一个群不复用旧目标', async t => {
+  const f = fixture(t);
+  f.store.data.crossSendReceipts = { [f.msg.session]: { state: 'not_sent', target: '743265198', time: Date.now() } };
+  f.agent.taskJSON = async () => ({ text: '晚安' });
+  f.agent.planQQTurn = () => assert.fail('跨群指令不进入普通聊天');
+  const say = (id, text) => handleQQMessage({ ...f.msg, id, text }, id, f.env);
+  await say('previous-target', '发群里说晚安');
+  assert.equal(f.sent[0].target, '743265198');
+  // The last receipt can be overwritten without erasing the remembered destination.
+  f.store.data.crossSendReceipts[f.msg.session] = { state: 'needs_target', time: Date.now() };
+  await say('remembered-target', '在群里说晚安');
+  assert.equal(f.sent.filter(row => row.kind === 'group').at(-1).target, '743265198');
+  await say('different', '去别的群里说晚安');
+  assert.match(f.sent.at(-1).text, /哪个群/);
+  assert.equal(f.sent.filter(row => row.kind === 'group').length, 2);
+  await say('select-different', '发这个群888888');
+  assert.equal(f.sent.filter(row => row.kind === 'group').at(-1).target, '888888');
+  await say('next-default', '去群里说晚安');
+  assert.equal(f.sent.filter(row => row.kind === 'group').at(-1).target, '888888');
+  f.config.qq.groupBlocklist = ['888888'];
+  await say('blocked-default', '发群里说晚安');
+  assert.match(f.sent.at(-1).text, /设置不允许/);
+  assert.equal(f.sent.filter(row => row.kind === 'group').length, 4);
+});
+
+test('把这个熊大发群里会绑定最近那张收藏图和已记住的目标，无需模型拟稿', async t => {
+  const f = fixture(t);
+  const item = f.tools.media.ingest('data:image/png;base64,YmVhcg==', '表情包，棕熊托着下巴', f.msg.session);
+  f.tools.media.markSticker(item.id);
+  f.store.appendHistory(f.msg.session, 'user', '图片1：图片ID=' + item.id + '；一只棕熊', 64);
+  f.store.data.crossSendTargets = { [f.msg.session]: '743265198' };
+  const list = f.qq.call;
+  const media = [];
+  f.qq.call = async (name, args) => {
+    if (name === 'get_group_list') return list(name);
+    assert.equal(name, 'send_group_msg');
+    assert.equal(args.group_id, 743265198);
+    assert.equal(args.message[0].type, 'image');
+    media.push(args);
+    return { message_id: 77 };
+  };
+  f.agent.planQQTurn = f.agent.taskJSON = () => assert.fail('已确定图片和群时无需请求模型');
+  await handleQQMessage({ ...f.msg, id: 'bear', text: '把这个熊大发群里' }, 'bear', f.env);
+  assert.equal(media.length, 1);
+  assert.match(f.sent.at(-1).text, /那张图发到群里/);
+  assert.equal(f.store.data.crossSendReceipts[f.msg.session].image, true);
 });

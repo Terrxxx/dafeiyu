@@ -258,7 +258,7 @@ export function incomingImageEcho(current, id, shortId) {
   return !request.test(text) || /(?:别|不要|不用).{0,6}(?:回发|发回|回传|复制|复读)/.test(text);
 }
 
-export async function executeQQFeature(tools, name, args) {
+export async function executeQQFeature(tools, name, args, operationKey) {
   if (name === 'qq_generate_media') return generateForCurrent(tools, args);
   if (name === 'qq_search_user_memory') {
     if (userBlocked(tools.store, args.userId)) throw new Error('该用户已屏蔽');
@@ -409,7 +409,7 @@ export async function executeQQFeature(tools, name, args) {
       summary = `[语音] ${args.text}`;
     }
     if (isCurrent) { tools.currentAttempted = true; if (name === 'qq_send_image') tools.currentImageAttempted = true; }
-    const key = isCurrent ? (name === 'qq_send_image' ? `${tools.current.key}:image:${args.imageId}` : tools.current.key) : `qq-media:${args.kind}:${args.target}:${digest(summary)}:${Math.floor(Date.now() / 3600000)}`;
+    const key = operationKey || (isCurrent ? (name === 'qq_send_image' ? `${tools.current.key}:image:${args.imageId}` : tools.current.key) : `qq-media:${args.kind}:${args.target}:${digest(summary)}:${Math.floor(Date.now() / 3600000)}`);
     return tools.store.once(key, async () => {
       tools.outgoing();
       const receipt = isVoice ? await sendQQVoice(tools, args, isCurrent) : await sendQQMedia(tools, args, data, isCurrent);

@@ -68,7 +68,13 @@ export async function handlePlannedQQ(msg,key,{agent,store,tools,qq,throttle,log
   messageStage(store,msg,'generating');
   const result=await agent.planQQTurn(msg,{pictures,energyMode,qzoneRead});
   if(!admin&&crossSendIntent(msg,store)?.mode==='send')result.reply='跨群发消息这件事，要由我的管理员在私聊里发起。';
-  if(admin&&crossSendPromise(result.reply||'')){result.reply='这轮还没有取得跨群发送回执，暂时不能说已经发出。';}
+  if (admin && crossSendPromise(result.reply || '')) {
+    result.reply = '这轮还没有取得跨群发送回执，暂时不能说已经发出。';
+    if (/(?:发|转发|发送).{0,35}群|群.{0,15}(?:发|转发)/s.test(msg.text)) {
+      result.image = '';
+      result.voice = '';
+    }
+  }
   if(msg.kind==='group'&&(result.engage===false||!(msg.sources||[msg]).some(s=>sourceAddress(s,msg)==='self')&&result.engage!==true)){
     result.reply='';result.image='';result.voice='';result.capabilities=[];result.summary='群聊未确认适合本账号参与，保持安静';
   }

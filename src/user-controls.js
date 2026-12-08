@@ -41,6 +41,7 @@ export function syncUserControls(store) {
       const groups = new Set([...(user?.groups || []), ...(user?.memories || []).map(m => m.scope).filter(scope => scope?.startsWith('qq:group:'))]);
       if (store.data.feelings?.users) delete store.data.feelings.users[id];
       if (store.data.crossSendReceipts) delete store.data.crossSendReceipts['qq:user:'+id];
+      if (store.data.crossSendTargets) delete store.data.crossSendTargets['qq:user:'+id];
       if (store.data.publicationDrafts) delete store.data.publicationDrafts['qq:user:'+id];
       if (store.data.sleep?.chatTargets) delete store.data.sleep.chatTargets[`private:${id}`];
       if (store.data.sleep?.lastSleep?.chats) store.data.sleep.lastSleep.chats = store.data.sleep.lastSleep.chats.filter(chat => chat.kind !== 'private' || chat.target !== id);
