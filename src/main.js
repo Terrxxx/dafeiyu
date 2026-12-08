@@ -15,6 +15,7 @@ import { QQ, parseMessage, ReplyThrottle } from './qq.js';
 import { incomingAllowed } from './qq-policy.js';
 import { Bilibili, readCookie, parseMention } from './bilibili.js';
 import { SocialTools } from './tools.js';
+import { warmQQSticker } from './qq-stickers.js';
 import { Agent } from './agent.js';
 import { HarnessAgent } from './harness-agent.js';
 import { handleQQMessage } from './qq-handler.js';
@@ -308,6 +309,8 @@ async function start() {
     await shoppingCycle({agent,tools,store,config,log});
   },Math.max(30,config.social.intervalMinutes*3)*60000,resumeDelay(store.data.meta.lastShoppingAttempt,Math.max(30,config.social.intervalMinutes*3)*60000,90000),'shopping');
   if(config.qq.enabled)schedule(()=>refreshQQProfiles({store,tools,qq}),300000,20000);
+  if (config.qq.enabled) schedule(() => qq.socket?.readyState === WebSocket.OPEN
+    ? warmQQSticker(tools, log) : undefined, 60000, 12000, 'qq');
   if(config.qq.enabled)schedule(()=>notifyLowBalance({directory,config,store,tools,qq,log}),60000,15000);
   if (config.qq.enabled) schedule(() => friendRequests.tick(), 60000, 10000);
   if (config.qq.enabled && config.social.qzoneEnabled && config.social.qzoneAutoReply) {

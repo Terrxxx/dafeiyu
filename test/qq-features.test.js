@@ -111,6 +111,9 @@ test('空间接口不把失败、缺失和空回执当成功，支持明确ret�
 });
 test('收到的图片按会话隔离，只有自主收藏的表情才可复用', async t => {
   const { tools, calls } = setup(t);
+  const original = tools.qq.call;
+  tools.qq.call = (name, args) => name === 'fetch_custom_face_detail'
+    ? [{ md5: calls[0].args.md5 }] : original(name, args);
   const image = tools.media.ingest('data:image/png;base64,aGVsbG8=', '测试表情', tools.scope);
   assert.equal((await tools.call('qq_list_images', {})).length, 1);
   assert.throws(() => tools.media.get(image.id, 'qq:user:2'));

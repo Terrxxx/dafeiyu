@@ -11,6 +11,7 @@ import {sourceAddress} from './group-addressing.js';
 import {crossSendIntent,handleCrossSend,crossSendPromise} from './qq-cross-send.js';
 import { groupReplyTargets, replyToGroupBatch } from './qq-group-replies.js';
 import { qqIllustrationPrompt, tryQQIllustration } from './qq-features.js';
+import { incomingStickerCandidates, readQQStickerFavorites, stickerCollectionIntent } from './qq-stickers.js';
 
 function explicitImagePrompt(text) {
   const prompt = String(text || '').trim();
@@ -37,6 +38,44 @@ export async function handlePlannedQQ(msg,key,{agent,store,tools,qq,throttle,log
     await tools.call('qq_reply_current', { text });
   };
   if (identityReply) { await send(identityReply); return; }
+  const stickerIntent = admin && energyMode !== 'fog' ? stickerCollectionIntent(msg) : null;
+  if (stickerIntent) {
+    messageStage(store, msg, 'tools');
+    validate();
+    if (stickerIntent === 'list') {
+      let rows;
+      try { rows = await readQQStickerFavorites(qq); }
+      catch (error) { log('QQ 表情收藏夹读取未完成 · ' + error.message); }
+      await send(rows ? '刚查了 QQ 自带的收藏，读到 ' + rows.length + ' 个表情。' : 'QQ 收藏夹暂时没读到。');
+      return;
+    }
+    const requested = [...new Set(msg.incomingImageIds || [])];
+    if (!requested.length) {
+      await send('把要存的表情和这句话一起发过来呀。');
+      return;
+    }
+    const candidates = incomingStickerCandidates(tools.media, msg, { explicit: true });
+    if (!candidates.length) {
+      log('QQ 表情收藏：本轮没有通过检查的图片');
+      await send('这批图片没有通过收藏检查，QQ 收藏里还没新增表情。');
+      return;
+    }
+    const total = Math.max(requested.length, msg.images?.length || 0);
+    let confirmed = 0;
+    for (const imageId of requested) {
+      if (!candidates.some(item => item.id === imageId)) continue;
+      try {
+        validate();
+        const saved = await tools.call('qq_save_sticker', { imageId });
+        if (saved.saved === true) confirmed++;
+        if (saved.saved && !saved.skipped) log('QQ 表情已加入收藏 · 图片 ID ' + imageId);
+      } catch (error) { log('QQ 表情未能收藏 · ' + error.message); }
+    }
+    if (confirmed === total) await send('这 ' + confirmed + ' 张都存进 QQ 收藏啦。');
+    else if (confirmed) await send('QQ 收藏里确认了 ' + confirmed + ' 张，另外 ' + (total - confirmed) + ' 张还没确认。');
+    else await send('这次没能在 QQ 收藏列表里核实到。');
+    return;
+  }
   const handlePublish = async () => {
     messageStage(store,msg,'tools');
     const validatePublish = () => {
@@ -81,6 +120,13 @@ export async function handlePlannedQQ(msg,key,{agent,store,tools,qq,throttle,log
   validate();
   try { agent.feelings.applyChat(msg,{users:Array.isArray(result.users)?result.users:[]},'chat:'+key); }
   catch(error){store.audit('chat-analysis-rejected',{reason:error.message});}
+  if (energyMode !== 'fog' && typeof result.saveSticker === 'string' &&
+      incomingStickerCandidates(tools.media, msg).some(item => item.id === result.saveSticker)) {
+    try {
+      const saved = await tools.call('qq_save_sticker', { imageId: result.saveSticker });
+      if (saved.saved && !saved.skipped) log('QQ 表情已加入收藏 · 图片 ID ' + saved.imageId);
+    } catch (error) { log('QQ 表情未能收藏 · ' + error.message); }
+  }
   if(Array.isArray(result.style)&&result.style.length){agent.personality.applyReflection(msg.session,result.style,(msg.sources||[msg]).map(s=>({role:'user',content:s.text||''})));}
   const mayIllustrate = source => !explicitImagePrompt(source.text) &&
     !/(?:发|转发|发送)(?:到|给).{0,20}(?:群|好友|空间|动态)/.test(source.text || '');
@@ -141,7 +187,7 @@ export async function handlePlannedQQ(msg,key,{agent,store,tools,qq,throttle,log
   await throttle.wait(msg.session);validate();
   const sources = msg.sources || [msg];
   const singing = !!voice && result.sing === true && !msg.unreadReview && tools.singingAllowed?.();
-  if (!voice && energyMode !== 'fog' && reply && sources.every(mayIllustrate)) {
+  if (!voice && !image && energyMode !== 'fog' && reply && sources.every(mayIllustrate)) {
     const prompt = qqIllustrationPrompt(sources.at(-1).text || '', result.illustration);
     if (prompt && await tryQQIllustration(tools, {
       prompt, text: reply, quote: result.quote === true, mentionSender: result.mention === true, log,

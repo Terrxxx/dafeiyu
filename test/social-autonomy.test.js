@@ -43,3 +43,26 @@ test('自主发布有余量时可选，两次模型请求并记录真实空间�
  assert.equal((await socialCycle(f)).calls,1);
  assert.equal(published.length,1);
 });
+
+test('自主社交可从本轮候选选图发表情，仍只用两次模型请求', async t => {
+  const decision = { actions: [] };
+  const f = fixture(t, [
+    { activity: 'chat', kind: 'group', id: '88888' },
+    decision,
+  ]);
+  const asset = f.tools.media.ingest('data:image/png;base64,aGFoYQ==', '表情包，大笑的猫', 'qq:group:88888');
+  f.tools.media.markSticker(asset.id);
+  decision.actions.push({ name: 'qq_send_image', args: { imageId: asset.id } });
+  const read = f.tools.qq.call;
+  f.tools.qq.call = async (name, args) => {
+    if (name !== 'send_group_msg') return read(name, args);
+    assert.equal(args.group_id, 88888);
+    assert.equal(args.message[0].type, 'image');
+    f.sent.push(args);
+    return { message_id: f.sent.length };
+  };
+  await socialCycle(f);
+  assert.equal(f.calls.length, 2);
+  assert.ok(f.calls[1].d.stickers.some(item => item.id === asset.id));
+  assert.equal(f.sent.length, 1);
+});

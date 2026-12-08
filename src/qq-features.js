@@ -9,6 +9,7 @@ import { acceptedSource, assertMemoryEpoch, userBlocked } from './user-controls.
 import { searchUserMemory } from './user-memory.js';
 import { checklistMarkdown } from './checklist-markdown.js';
 import { imageSendResult, mediaReceipt } from './image-description.js';
+import { isQQStickerFavorite, isStickerDescription, saveQQStickerToFavorites } from './qq-stickers.js';
 import { generateMedia } from './media-generation.js';
 import { canOperateQQ, incomingAllowed } from './qq-policy.js';
 import { confirmedMessage, messageStage } from './qq-processing.js';
@@ -367,13 +368,16 @@ export async function executeQQFeature(tools, name, args, operationKey) {
   if (name === 'qq_list_images') return tools.media.list(tools.scope);
   if (name === 'qq_read_image') { const item=tools.media.get(args.imageId,tools.scope);return {imageId:item.id,description:item.description}; }
   if (name === 'qq_save_sticker') {
-    const item = tools.media.get(args.imageId, tools.scope); tools.media.bytes(item);
-    if (item.savedSticker) return { skipped: true, saved: true };
+    const item = tools.media.get(args.imageId, tools.scope);
+    const bytes = tools.media.bytes(item);
+    if (item.savedSticker) {
+      const saved = await isQQStickerFavorite(tools.qq, createHash('md5').update(bytes).digest('hex'));
+      return { skipped: true, saved };
+    }
     return tools.store.once(`sticker-save:${item.id}`, async () => {
       tools.store.reserve('sticker-save', 10);
-      const result = await tools.qq.call('add_custom_face', { file: item.file, is_origin: true });
-      if (result?.result !== undefined && Number(result.result) !== 0) throw new Error('QQ表情收藏未确认成功');
-      tools.media.markSticker(item.id); return { saved: true, imageId: item.id };
+      await saveQQStickerToFavorites(tools.qq, item.file, bytes);
+      tools.media.markSticker(item.id, 'md5:' + createHash('md5').update(bytes).digest('hex')); return { saved: true, imageId: item.id };
     });
   }
   if (name === 'qq_set_avatar') {
@@ -398,10 +402,14 @@ export async function executeQQFeature(tools, name, args, operationKey) {
     let data; let summary; let sentImageId;
     if (name === 'qq_send_image') {
       const item = tools.media.get(args.imageId, tools.scope);
-      if (isCurrent && incomingImageEcho(tools.current, item.id, item.shortId)) {
+      const sameIncoming = isCurrent && tools.current.incomingImageIds?.find(ref =>
+        item.storageId && tools.media.item(ref)?.id === item.storageId);
+      if (isCurrent && (incomingImageEcho(tools.current, item.id, item.shortId) ||
+          sameIncoming && incomingImageEcho(tools.current, sameIncoming))) {
         tools.mediaLog?.('QQ 图片未回发：本轮收到的图片用于理解对方表达，未要求回传原图');
         return { skipped: true, reason: '本轮收到的原图不自动回发，请回应对方表达的意思' };
       }
+      if (!item.savedSticker && isStickerDescription(item.description)) throw new Error('表情包必须来自 QQ 收藏');
       if (!isCurrent && !item.savedSticker && !item.publicAsset) throw new Error('未收藏图片只可回发原会话，不能转发私密素材');
       data = { type: 'image', data: { file: 'base64://' + tools.media.bytes(item).toString('base64') } };
       sentImageId=item.id;summary = `[图片 ${item.id}]`;

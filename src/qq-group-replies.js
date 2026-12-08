@@ -25,16 +25,22 @@ export function groupReplyTargets(msg) {
   return bySender.size > 1 ? [...bySender.values()] : [];
 }
 
-function collectReplies(proposed, targets, result, maySing) {
+function collectReplies(proposed, targets, result, maySing, stickers) {
   if (!Array.isArray(proposed)) return;
   const allowed = new Set(targets.map(item => item.ref));
+  let stickerSelected = [...result.values()].some(reply => reply.sticker);
   for (const item of proposed) {
     const ref = String(item?.ref);
     if (!allowed.has(ref) || result.has(ref)) continue;
     const hasVoice = typeof item.voice === 'string' && !!item.voice.trim();
     const sing = maySing && item?.sing === true && hasVoice;
     if (hasVoice) result.set(ref, { text: item.voice.trim(), sing, voice: true, skipIllustration: true });
-    else if (typeof item?.reply === 'string' && item.reply.trim()) result.set(ref, { text: item.reply.trim(), illustration: item.illustration });
+    else {
+      const text = typeof item.reply === 'string' ? item.reply.trim() : '';
+      const sticker = !stickerSelected && stickers.has(item.sticker) ? item.sticker : undefined;
+      stickerSelected ||= !!sticker;
+      if (text || sticker) result.set(ref, { text, sticker, illustration: item.illustration });
+    }
   }
 }
 
@@ -49,7 +55,9 @@ export async function replyToGroupBatch(targets, result, msg, {
   }
   const relevant = targets.filter(item => item.required || result.engage === true);
   const maySing = energyMode !== 'fog' && tools.singingAllowed?.();
-  collectReplies(result.replies, relevant, replies, maySing);
+  const stickers = new Set(energyMode === 'fog' ? [] :
+    (tools.media?.stickers(6, msg.incomingImageIds || [], msg.text) || []).map(item => item.id));
+  collectReplies(result.replies, relevant, replies, maySing, stickers);
   const missing = relevant.filter(item => item.required && !replies.has(item.ref));
   if (missing.length) {
     validate();
@@ -59,7 +67,7 @@ export async function replyToGroupBatch(targets, result, msg, {
         { questions: missing.map(item => ({ ref: item.ref, text: item.questions.join('\n').slice(0, 1600) })) },
         { kind: 'qq', maxTokens: Math.max(180, missing.length * 55 + 100) },
       );
-      collectReplies(supplement.replies, missing, replies, maySing);
+      collectReplies(supplement.replies, missing, replies, maySing, stickers);
     } catch (error) {
       log('QQ 群聊补答生成未完成：' + error.message);
     }
@@ -74,6 +82,7 @@ export async function replyToGroupBatch(targets, result, msg, {
   const original = tools.current;
   let sent = 0;
   let illustration;
+  let stickerSent = false;
   try {
     for (const item of targets) {
       const reply = replies.get(item.ref);
@@ -85,12 +94,20 @@ export async function replyToGroupBatch(targets, result, msg, {
         ...msg, ...source, sources: [source], key: `qq-reply:${msg.session}:${source.id || item.ref}`, memoryEpoch: epoch,
       });
       try {
-        const receipt = reply.voice
-          ? await tools.call('qq_send_voice', { kind: msg.kind, target: String(msg.target), text: reply.text, quote, sing: reply.sing === true })
-          : await tools.call('qq_reply_current', { text: reply.text, quote, mentionSender: !quote });
-        if (!confirmedMessage(receipt)) continue;
+        let receipt;
+        if (reply.voice) {
+          receipt = await tools.call('qq_send_voice', { kind: msg.kind, target: String(msg.target), text: reply.text, quote, sing: reply.sing === true });
+        } else if (reply.text) {
+          receipt = await tools.call('qq_reply_current', { text: reply.text, quote, mentionSender: !quote });
+        }
+        let deliveredSticker = false;
+        if (reply.sticker && !stickerSent) {
+          const image = await tools.call('qq_send_image', { kind: msg.kind, target: String(msg.target), imageId: reply.sticker, quote: quote && !reply.text });
+          deliveredSticker = stickerSent = !!image?.imageId;
+        }
+        if (!confirmedMessage(receipt) && !deliveredSticker) continue;
         sent++;
-        if (!illustration && tools.config.mediaModels?.image && energyMode !== 'fog' &&
+        if (!illustration && !reply.sticker && tools.config.mediaModels?.image && energyMode !== 'fog' &&
             !reply.skipIllustration && mayIllustrate(source)) {
           const prompt = qqIllustrationPrompt(source.text || '', reply.illustration);
           if (prompt) illustration = { current: tools.current, prompt, receipt };
@@ -99,7 +116,7 @@ export async function replyToGroupBatch(targets, result, msg, {
         log('QQ 群聊逐人回复未完成：' + error.message);
       }
     }
-    if (illustration) {
+    if (illustration && !stickerSent) {
       tools.begin(msg.session, illustration.current);
       await sendQQIllustration(tools, illustration.prompt, illustration.receipt, log);
     }

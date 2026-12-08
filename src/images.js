@@ -47,6 +47,7 @@ export async function describeMessageImages(msg, qq, agent, log) {
         if (asset) {
           reference = `图片ID=${asset.id}；`;
           msg.incomingImageIds ||= [];
+          (msg.incomingImageDescriptions ||= {})[asset.id] = description;
           if (!msg.incomingImageIds.includes(asset.id)) msg.incomingImageIds.push(asset.id);
         }
       } catch (error) { log(`图片素材未缓存：${error.message}`); }

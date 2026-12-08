@@ -75,6 +75,7 @@ export async function socialCycle({agent,tools,store,config,log}) {
     const target=choices.find(x=>x.kind===plan.kind&&x.id===String(plan.id));if(!target||!['chat','space','task'].includes(plan.activity))throw Error('社交计划无效');
     if(plan.activity==='space'?!target.canSpace:!target.canChat)throw Error('该目标不允许所选社交活动');
     let material,allowed;const spaceImages=[];
+    let stickers = [];
     if(plan.activity==='space'){
       log('自主空间：开始读取所选好友动态');
       let data;
@@ -109,11 +110,21 @@ export async function socialCycle({agent,tools,store,config,log}) {
         tools.proactiveTarget=target.id;
       }
       allowed=plan.activity==='task'?[]:['qq_send_message'];
+      if (plan.activity === 'chat' && !target.followup && tools.schemas.some(s => s.function.name === 'qq_send_image')) {
+        stickers = tools.media?.stickers(4, [], query) || [];
+        if (stickers.length) {
+          material.stickers = stickers;
+          allowed.push('qq_send_image');
+        }
+      }
     }
     const canSchedule=!!tools.tasks&&target.canChat&&plan.activity!=='space'&&!target.followup&&pending<TASK_LIMIT;
-    const decision=await agent.taskJSON('依据当前对象的资料决定是否行动，可actions为空。附图序号对应post.imageNumbers，只描述确实看见的画面，没读到的图片不能猜。可以随口分享一句，也可以开启具体的新话题，不靠提问维持聊天。previousQuestions是近7天问过的问题与后续消息；不论有没有回复，都不要换个说法再问。没有新内容可以不发。只返回 {"actions":[{"name":"允许行为","args":{}}],"task":{"prompt":"可选：稍后联系此对象的具体事项，最多200字","delayMinutes":30}}。task可省略；仅canSchedule为true时可安排10分钟至7天后的联系，不能安排泛泛自主任务、递归任务或机械催回复；不必每轮安排。最多2项即时行动，QQ最多1条80字短句；不泄露私聊、不催促施压、不编经历。QQ参数kind,target,text,expectReply；空间点赞postRef；评论postRef,text；回复commentRef,text。',{target,activity:plan.activity,allowed,canSchedule,...material},{kind:'social',maxTokens:450,images:spaceImages});
+    const decision=await agent.taskJSON('依据当前对象的资料决定是否行动，可actions为空。附图序号对应post.imageNumbers，只描述确实看见的画面，没读到的图片不能猜。可以随口分享一句，也可以开启具体的新话题，不靠提问维持聊天。previousQuestions是近7天问过的问题与后续消息；不论有没有回复，都不要换个说法再问。没有新内容可以不发。只返回 {"actions":[{"name":"允许行为","args":{}}],"task":{"prompt":"可选：稍后联系此对象的具体事项，最多200字","delayMinutes":30}}。task可省略；仅canSchedule为true时可安排10分钟至7天后的联系，不能安排泛泛自主任务、递归任务或机械催回复；不必每轮安排。最多2项即时行动，QQ最多1条80字短句；不泄露私聊、不催促施压、不编经历。QQ参数kind,target,text,expectReply；空间点赞postRef；评论postRef,text；回复commentRef,text。'+(stickers.length?'只有你确实想用图表达此刻的反应，才从stickers选一张并用qq_send_image的imageId发送。普通短句不用配图，刚发过表情时通常改用文字，不按频率凑数。':''),{target,activity:plan.activity,allowed,canSchedule,...material},{kind:'social',maxTokens:450,images:spaceImages});
     if(!Array.isArray(decision.actions)||decision.actions.length>2||decision.actions.filter(a=>a.name==='qq_send_message').length>1||decision.actions.some(a=>a.name==='qq_send_message'&&(typeof a.args?.text!=='string'||a.args.text.length>80)))throw Error('社交行动格式无效');
     for(const action of decision.actions)if(action.name==='qq_send_message')action.args={kind:target.kind,target:target.id,text:action.args.text,expectReply:action.args.expectReply===true};
+    const images = decision.actions.filter(action => action.name === 'qq_send_image');
+    if (images.length > 1 || images.some(action => !stickers.some(item => item.id === action.args?.imageId))) throw Error('自主表情不在本轮候选中');
+    for (const action of images) action.args = { kind: target.kind, target: target.id, imageId: action.args.imageId };
     const results=await executeActivityActions({decision,allowed,tools,store,epoch,targets:[target],log});
     if(plan.activity==='space')log(decision.actions.length?'自主空间：'+results.map(r=>`${({qzone_like_post:'点赞',qzone_comment_post:'评论',qzone_reply_comment:'回复'})[r.name]||r.name}${r.ok?(r.result?.skipped?'跳过（已处理）':'接口已确认'):'未完成'}`).join('、'):'自主空间：看完后选择不点赞、不评论');
     if(decision.task){assertMemoryEpoch(store,epoch);try{if(!canSchedule)throw Error('本轮不可安排任务');saveSocialTask({decision,target,tools,store,log});}catch(error){log('自主任务未安排：'+error.message);}}

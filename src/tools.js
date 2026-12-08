@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { messageParts } from './message-parts.js';
 import { downloadImage, imageUrl } from './images.js';
+import { incomingStickerCandidates, readQQStickerFavorites } from './qq-stickers.js';
 import { Personality } from './personality.js';
 import { Feelings } from './feelings.js';
 import { chatText } from './reply-summary.js';
@@ -97,6 +98,10 @@ export class SocialTools {
     }
     if (this.current && ['qzone_publish', 'bili_publish_dynamic'].includes(name) && this.current.kind !== 'private') return false;
     const authority = this.privateAuthority(); if (!authority?.restricted) return true;
+    if (name === 'qq_save_sticker' && authority.live) {
+      const candidates = incomingStickerCandidates(this.media, this.current);
+      return args ? candidates.some(item => item.id === args.imageId) : candidates.length > 0;
+    }
     if (['qq_list_images', 'qq_read_image', 'qq_list_stickers', 'qq_inspect_sticker', 'qq_search_user_memory'].includes(name)) return true;
     if (!authority.live || !['qq_reply_current', 'qq_send_message', 'qq_send_image', 'qq_send_sticker', 'qq_send_voice'].includes(name)) return false;
     return !args || name === 'qq_reply_current' || args.kind === 'private' && String(args.target) === authority.id;
@@ -325,38 +330,59 @@ export class SocialTools {
     }
     if (name === 'qq_list_stickers') {
       if (!this.config.qq.enabled) throw new Error('QQ已禁用');
-      const urls = await this.qq.call('fetch_custom_face', { count: 12 });
-      if (!Array.isArray(urls)) throw new Error('收藏表情返回格式不支持');
-      for (const value of urls.slice(0, 12)) {
+      const entries = this.scope === 'qq-sticker-sync' ? await readQQStickerFavorites(this.qq)
+        : await this.qq.call('fetch_custom_face', { count: 12 });
+      if (!Array.isArray(entries)) throw new Error('收藏表情返回格式不支持');
+      const cached = new Map(Object.values(this.media.items).filter(item => item.savedSticker && item.qqFavoriteKey)
+        .map(item => [item.qqFavoriteKey, item]));
+      for (const entry of entries) {
         try {
-          const url = new URL(value);
+          const url = new URL(typeof entry === 'string' ? entry : entry.url);
           if (url.protocol === 'http:' && (!url.port || url.port === '80')) url.protocol = 'https:';
           imageUrl(url.href);
           let salt=0,id;do{id=createHash('sha256').update(url.href+':'+salt++).digest('hex').slice(0,6);}while(this.stickers.has(id)&&this.stickers.get(id).url!==url.href);
-          if (!this.stickers.has(id)) this.stickers.set(id, { url: url.href });
+          const urlKey = createHash('sha256').update(url.href).digest('hex');
+          const md5 = String(entry.md5 || entry.fileMd5 || '').toLowerCase();
+          const favoriteKey = /^[a-f0-9]{32}$/.test(md5) ? 'md5:' + md5 : urlKey;
+          const known = cached.get(favoriteKey) || cached.get(urlKey);
+          if (!this.stickers.has(id)) this.stickers.set(id, {
+            url: url.href, favoriteKey, ...(known ? { imageId: this.media.ref(known) } : {}),
+          });
         } catch { /* Unsupported favorites are omitted, never passed to the sender. */ }
       }
-      return [...this.stickers].map(([id, sticker]) => ({ id, ...(sticker.imageId&&this.media.item(sticker.imageId)?.lastSentAt?{imageId:sticker.imageId}:{description:sticker.description || '尚未查看，请先inspect'}) }));
+      return [...this.stickers].map(([id, sticker]) => ({
+        id, ...(sticker.imageId ? { imageId: sticker.imageId } : { description: sticker.description || '尚未查看，请先inspect' }),
+      }));
     }
     if (name === 'qq_inspect_sticker') {
       const sticker = this.stickers?.get(args.id);
       if (!sticker) throw new Error('请先查询收藏表情');
       if (!sticker.description) {
-        if (!this.inspectImage) throw new Error('表情识图尚未初始化');
-        const data = await downloadImage(sticker.url);
-        sticker.description = imageDescription(await this.inspectImage(data));
-        sticker.data = data;
-        try {
-          const asset = this.media.ingest(data, sticker.description, this.scope);
-          this.media.markSticker(asset.id); sticker.imageId = asset.id;
-        } catch (error) { this.store.audit('sticker-cache-error', { message: error.message }); }
+        let item = sticker.imageId && this.media.item(sticker.imageId);
+        if (item) {
+          item = this.media.get(sticker.imageId, this.scope);
+          this.media.bytes(item);
+          sticker.description = item.description;
+        } else {
+          if (!this.inspectImage) throw new Error('表情识图尚未初始化');
+          this.media.assertReadable();
+          const data = await downloadImage(sticker.url);
+          const bytes = Buffer.from(data.split(',')[1], 'base64');
+          const existing = this.media.item(createHash('sha256').update(bytes).digest('hex'));
+          sticker.description = existing?.description || imageDescription(await this.inspectImage(data));
+          try {
+            const asset = this.media.ingest(data, sticker.description, this.scope);
+            this.media.markSticker(asset.id, sticker.favoriteKey);
+            sticker.imageId = asset.id;
+          } catch (error) { this.store.audit('sticker-cache-error', { message: error.message }); }
+        }
       }
       return { id: args.id, description: sticker.description, imageId: sticker.imageId };
     }
     if (name === 'qq_send_sticker') {
       if (!this.config.qq.enabled || !this.targets.has(`${args.kind}:${args.target}`)) throw new Error('请先查询可用QQ目标');
       const sticker = this.stickers?.get(args.id);
-      if (!sticker?.data || !sticker.description) throw new Error('请先查看表情内容，不盲发表情');
+      if (!sticker?.description) throw new Error('请先查看表情内容，不盲发表情');
       if (!sticker.imageId) throw new Error('图片未缓存，无法使用图片ID发送');
       if (this.stickerAttempted) throw new Error('本轮已经尝试发送表情');
       this.stickerAttempted = true;
@@ -368,7 +394,7 @@ export class SocialTools {
         this.outgoing();
         const receipt = await this.qq.call(args.kind === 'group' ? 'send_group_msg' : 'send_private_msg', {
           [args.kind === 'group' ? 'group_id' : 'user_id']: Number(args.target),
-          message: [{ type: 'image', data: { file: 'base64://' + sticker.data.split(',')[1] } }],
+          message: [{ type: 'image', data: { file: 'base64://' + this.media.bytes(this.media.get(sticker.imageId, this.scope)).toString('base64') } }],
         });
         if (receipt?.message_id === undefined) throw new Error('表情发送未返回消息ID，状态不明');
         if (sticker.imageId) this.media.markSent(sticker.imageId);

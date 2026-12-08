@@ -6,6 +6,14 @@ import { spawn } from 'node:child_process';
 import { ROOT } from './config.js';
 import localVoices from './voices.cjs';
 import { imageDescription } from './image-description.js';
+import { stickerRanking } from './qq-stickers.js';
+// Retire the old pack even if someone sent a copy back and it was cached.
+const retiredStickerHashes = new Set([
+  'e1c8b33f545530826712a2f1a1ab0586742b1cdd8bd11a9141eb86ae95f4388c',
+  '5f1101c0d68b5c839a82093a830e07c4f50eeea8f25f139bc354724c94aca6a8',
+  '455619db750ef68d6bc4adae0a8c4ba3b2e90c2633295f728c2cfa4e13f0346a',
+  '47b90127ebf86c36fb3b5fd392c40481255ad6268fd683ca8a22ba0606427519',
+]);
 
 const extensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 export class MediaLibrary {
@@ -51,16 +59,20 @@ export class MediaLibrary {
     const item = this.items[id]; if (!item.scopes.includes(scope)) item.scopes.push(scope);
     const shortId=this.ref(item);this.store.save(); return { id:shortId, description:imageDescription(item.description) };
   }
-  list(scope) { return Object.values(this.items).filter(x => x.publicAsset || x.savedSticker || x.scopes.includes(scope)).slice(-30).map(item => ({ id:this.ref(item), ...(item.lastSentAt?{}:{description:imageDescription(item.description)}), savedSticker:item.savedSticker })); }
-  stickers(limit = 12) {
-    return Object.values(this.items).filter(item => item.savedSticker)
-      .sort((a, b) => (a.lastSentAt || 0) - (b.lastSentAt || 0) || b.createdAt - a.createdAt)
-      .slice(0, limit).map(item => ({ id:this.ref(item), ...(item.lastSentAt?{}:{description:imageDescription(item.description)}), savedSticker:item.savedSticker }));
+  list(scope) { return Object.values(this.items).filter(x => !retiredStickerHashes.has(x.id) && (x.publicAsset || x.savedSticker || x.scopes.includes(scope))).slice(-30).map(item => ({ id:this.ref(item), ...(item.lastSentAt?{}:{description:imageDescription(item.description)}), savedSticker:item.savedSticker })); }
+  stickers(limit = 12, excluded = [], query = '') {
+    syncMediaControls(this.store);
+    const score = stickerRanking(query);
+    return Object.values(this.items).filter(item => item.savedSticker && !retiredStickerHashes.has(item.id) &&
+      !excluded.includes(item.id) && !excluded.includes(item.shortId) && item.description)
+      .map(item => ({ item, score: score(item) }))
+      .sort((a, b) => b.score - a.score || (a.item.lastSentAt || 0) - (b.item.lastSentAt || 0) || b.item.createdAt - a.item.createdAt)
+      .slice(0, limit).map(({ item }) => ({ id: this.ref(item), cue: imageDescription(item.description).slice(0, 48) }));
   }
   get(id, scope) {
     syncMediaControls(this.store);
     const item = this.item(id);
-    if (!item || (!item.publicAsset && !item.savedSticker && !item.scopes.includes(scope))) throw new Error('图片不在当前会话可用素材中');
+    if (!item || retiredStickerHashes.has(item.id) || (!item.publicAsset && !item.savedSticker && !item.scopes.includes(scope))) throw new Error('图片不在当前会话可用素材中');
     if (!/^[a-f0-9]{64}$/.test(item.id) || !extensions[item.mime]) throw new Error('图片记录无效');
     return { ...item, id:this.ref(item), storageId:item.id, description:imageDescription(item.description), file: path.join(this.directory, `${item.id}.${extensions[item.mime]}`) };
   }
@@ -70,7 +82,13 @@ export class MediaLibrary {
     if (data.length > 8 * 1024 * 1024 || createHash('sha256').update(data).digest('hex') !== (item.storageId||item.id)) throw new Error('图片文件内容已变化');
     return data;
   }
-  markSticker(id) { const item=this.item(id);if(!item)throw Error('图片不存在');item.savedSticker = true; this.store.save(); }
+  markSticker(id, favoriteKey) {
+    const item = this.item(id);
+    if (!item || retiredStickerHashes.has(item.id)) throw Error('该图片已停用或不存在');
+    item.savedSticker = true;
+    if (favoriteKey) item.qqFavoriteKey = favoriteKey;
+    this.store.save();
+  }
   markSent(id) { const item=this.item(id);if(item){item.lastSentAt = Date.now();this.store.save();} }
   markPublic(id,source) { const item=this.item(id);if(!item)throw Error('图片不存在');item.publicAsset=true;item.source=source;this.store.save(); }
 }
